@@ -1,0 +1,12 @@
+[package]
+name = "lupo-tools"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "First-party tool plugins for Lupo."
+
+[dependencies]
+lupo-core = { path = "../lupo-core" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }

@@ -1,0 +1,12 @@
+[package]
+name = "lupo-tui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Terminal UI for Lupo (ratatui)."
+
+[dependencies]
+lupo-core = { path = "../lupo-core" }
+color-eyre = { workspace = true }
+ratatui = { workspace = true }
+ratatui-textarea = { workspace = true }

@@ -1,3 +1,9 @@
+//! Terminal UI for Lupo.
+//!
+//! Temporary seed: the original single-screen chat shell was moved here from the
+//! repository-root `src/main.rs` so the workspace builds. It will be reworked into
+//! the transcript/editor/dialog UI during Phases 1-3.
+
 use std::cmp;
 
 use color_eyre::eyre::Result;
@@ -76,38 +82,37 @@ impl App {
     }
 
     fn handle_events(&mut self) -> Result<()> {
-        match event::read()? {
-            event => match event.into() {
-                input @ Input {
-                    key: Key::Enter,
-                    shift: true,
-                    ..
-                } => {
-                    self.chat_box.input(Input {
-                        shift: false,
-                        ..input
+        let event = event::read()?;
+        match event.into() {
+            input @ Input {
+                key: Key::Enter,
+                shift: true,
+                ..
+            } => {
+                self.chat_box.input(Input {
+                    shift: false,
+                    ..input
+                });
+            }
+            Input {
+                key: Key::Enter,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } => {
+                if !self.chat_box.is_empty() {
+                    self.chat_box.select_all();
+                    self.chat_box.cut();
+                    self.messages.push(Message {
+                        sender: Role::User,
+                        text: self.chat_box.yank_text(),
                     });
                 }
-                Input {
-                    key: Key::Enter,
-                    ctrl: false,
-                    alt: false,
-                    shift: false,
-                } => {
-                    if !self.chat_box.is_empty() {
-                        self.chat_box.select_all();
-                        self.chat_box.cut();
-                        self.messages.push(Message {
-                            sender: Role::User,
-                            text: self.chat_box.yank_text(),
-                        });
-                    }
-                }
-                Input { key: Key::Esc, .. } => self.exit(),
-                input => {
-                    self.chat_box.input(input);
-                }
-            },
+            }
+            Input { key: Key::Esc, .. } => self.exit(),
+            input => {
+                self.chat_box.input(input);
+            }
         }
         Ok(())
     }
@@ -138,11 +143,6 @@ impl Widget for &App {
             message.render(layouts[i], buf);
         }
 
-        // Text::raw("Messages here")
-        //     .centered()
-        //     .bold()
-        //     .red()
-        //     .render(discussion_area, buf);
         self.chat_box.render(input_area, buf);
     }
 }
@@ -169,10 +169,10 @@ impl Widget for &Message {
     }
 }
 
-fn main() -> Result<()> {
-    color_eyre::install()?;
+/// Initialize the terminal, run the app until exit, then restore the terminal.
+pub fn run() -> Result<()> {
     let mut terminal = ratatui::init();
-    _ = terminal.show_cursor();
+    let _ = terminal.show_cursor();
     let app_result = App::init().run(&mut terminal);
     ratatui::restore();
     app_result

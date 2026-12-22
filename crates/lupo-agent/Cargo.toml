@@ -1,0 +1,12 @@
+[package]
+name = "lupo-agent"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Agent loop, context assembly, and tool dispatch for Lupo."
+
+[dependencies]
+lupo-core = { path = "../lupo-core" }
+lupo-ai = { path = "../lupo-ai" }
+tokio = { workspace = true }
+thiserror = { workspace = true }
