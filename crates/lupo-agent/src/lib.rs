@@ -1,4 +1,13 @@
 //! Agent loop, context assembly, and tool dispatch.
 //!
-//! Phase 0 placeholder. The turn loop with steering/follow-up queues lands here
-//! in Phase 1.
+//! The [`Agent`] drives a conversation: it streams a model response, executes
+//! tool calls, and repeats until settled. It depends only on the
+//! [`Provider`](lupo_ai::Provider) and [`ToolExecutor`] traits.
+
+mod agent;
+mod event;
+mod executor;
+
+pub use agent::{Agent, AgentError};
+pub use event::AgentEvent;
+pub use executor::{NoTools, ToolExecutor, ToolOutcome};

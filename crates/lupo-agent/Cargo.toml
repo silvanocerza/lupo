@@ -8,5 +8,10 @@ description = "Agent loop, context assembly, and tool dispatch for Lupo."
 [dependencies]
 lupo-core = { path = "../lupo-core" }
 lupo-ai = { path = "../lupo-ai" }
-tokio = { workspace = true }
+async-trait = { workspace = true }
+futures = { workspace = true }
+serde_json = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-util = { workspace = true }
+tracing = { workspace = true }
