@@ -87,6 +87,9 @@ pub enum ProviderError {
     /// The provider reported a logical error.
     #[error("provider error: {0}")]
     Api(String),
+    /// The provider is misconfigured.
+    #[error("configuration error: {0}")]
+    Config(String),
 }
 
 /// A model backend.
