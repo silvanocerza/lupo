@@ -7,6 +7,11 @@ description = "Terminal UI for Lupo (ratatui)."
 
 [dependencies]
 lupo-core = { path = "../lupo-core" }
+lupo-agent = { path = "../lupo-agent" }
 color-eyre = { workspace = true }
 ratatui = { workspace = true }
 ratatui-textarea = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true }

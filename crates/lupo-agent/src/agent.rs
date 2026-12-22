@@ -116,7 +116,7 @@ impl Agent {
     pub async fn run(
         &mut self,
         input: Message,
-        on_event: &mut dyn FnMut(AgentEvent),
+        on_event: &mut (dyn FnMut(AgentEvent) + Send),
     ) -> Result<(), AgentError> {
         self.messages.push(input);
 

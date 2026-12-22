@@ -28,6 +28,8 @@ pub enum AgentEvent {
     MessageEnd(AssistantMessage),
     /// Token usage for a model request.
     Usage(Usage),
+    /// The run failed.
+    Error(String),
     /// The run was cancelled.
     Aborted,
     /// The run has settled and will not continue on its own.

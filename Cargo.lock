@@ -1149,9 +1149,12 @@ name = "lupo-cli"
 version = "0.1.0"
 dependencies = [
  "color-eyre",
+ "lupo-agent",
+ "lupo-ai",
  "lupo-core",
  "lupo-tui",
  "tempfile",
+ "tokio",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1208,9 +1211,12 @@ name = "lupo-tui"
 version = "0.1.0"
 dependencies = [
  "color-eyre",
+ "lupo-agent",
  "lupo-core",
  "ratatui",
  "ratatui-textarea",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]
