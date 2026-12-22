@@ -1,4 +1,14 @@
 //! Model providers, streaming, and the model registry.
 //!
-//! Phase 0 placeholder. The `Provider` trait and the default OpenAI-compatible
-//! (reqwest + SSE) provider land here in Phase 1.
+//! The [`Provider`] trait turns a [`ChatRequest`] into a stream of
+//! [`ProviderEvent`]s. [`OpenAiProvider`] is the default OpenAI-compatible
+//! implementation.
+
+pub mod openai;
+mod provider;
+
+pub use openai::OpenAiProvider;
+pub use provider::{
+    AssistantAccumulator, ChatRequest, EventStream, Provider, ProviderError, ProviderEvent,
+    collect_assistant_message,
+};
