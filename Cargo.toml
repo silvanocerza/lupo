@@ -30,5 +30,6 @@ serde_json = "1"
 toml = "0.9"
 
 thiserror = "2"
+tempfile = "3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

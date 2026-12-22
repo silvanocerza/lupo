@@ -1,0 +1,198 @@
+//! Lupo settings (`settings.toml`).
+//!
+//! User settings live in the config directory; a project can override them with
+//! `.lupo/settings.toml`. Sources are deep-merged: nested tables merge key by
+//! key, while scalars and arrays from the project replace the user value.
+//! Unknown keys are ignored so newer configuration stays loadable.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::paths::Paths;
+
+/// The effective settings for a run.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// Default model, e.g. `"openai/gpt-4o"`.
+    pub model: Option<String>,
+    /// Default thinking/reasoning level.
+    pub thinking_level: Option<String>,
+    /// Default tool selection (allowlist or `+name`/`-name` deltas).
+    pub tools: Vec<String>,
+    /// Plugin configuration.
+    pub plugins: Plugins,
+    /// Provider configuration keyed by provider name.
+    pub providers: BTreeMap<String, ProviderConfig>,
+}
+
+/// Plugin discovery and enablement.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Plugins {
+    /// Extra plugin files or directories to load.
+    pub paths: Vec<String>,
+    /// Plugins to enable, e.g. `"builtin:tools"`.
+    pub enabled: Vec<String>,
+    /// Plugins to disable.
+    pub disabled: Vec<String>,
+}
+
+/// Configuration for a single provider.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ProviderConfig {
+    /// API base URL.
+    pub base_url: Option<String>,
+    /// API key literal, `$ENV_VAR` reference, or `!command`.
+    pub api_key: Option<String>,
+    /// Model IDs to expose for this provider.
+    pub models: Vec<String>,
+}
+
+impl Settings {
+    /// Parse settings from a TOML string, applying defaults for missing fields.
+    pub fn from_toml_str(contents: &str) -> Result<Self, SettingsError> {
+        Ok(toml::from_str(contents)?)
+    }
+
+    /// Load and merge user settings with optional project settings.
+    pub fn load(paths: &Paths, project_root: Option<&Path>) -> Result<Self, SettingsError> {
+        let mut merged = toml::Table::new();
+        merge_file(&mut merged, &paths.settings_file())?;
+        if let Some(root) = project_root {
+            merge_file(&mut merged, &Paths::project_settings_file(root))?;
+        }
+        Ok(toml::Value::Table(merged).try_into()?)
+    }
+}
+
+fn merge_file(base: &mut toml::Table, path: &Path) -> Result<(), SettingsError> {
+    let contents = match std::fs::read_to_string(path) {
+        Ok(contents) => contents,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(err) => return Err(err.into()),
+    };
+    let table: toml::Table = toml::from_str(&contents)?;
+    merge_tables(base, table);
+    Ok(())
+}
+
+fn merge_tables(base: &mut toml::Table, other: toml::Table) {
+    for (key, value) in other {
+        match (base.get_mut(&key), value) {
+            (Some(toml::Value::Table(base_table)), toml::Value::Table(other_table)) => {
+                merge_tables(base_table, other_table);
+            }
+            (_, value) => {
+                base.insert(key, value);
+            }
+        }
+    }
+}
+
+/// Errors that can occur while loading settings.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("failed to read settings file: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("failed to parse settings: {0}")]
+    Parse(#[from] toml::de::Error),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_partial_settings_with_defaults() {
+        let settings = Settings::from_toml_str("model = \"openai/gpt-4o\"\n").unwrap();
+        assert_eq!(settings.model.as_deref(), Some("openai/gpt-4o"));
+        assert!(settings.tools.is_empty());
+        assert!(settings.plugins.enabled.is_empty());
+    }
+
+    #[test]
+    fn ignores_unknown_fields() {
+        let settings = Settings::from_toml_str("future_key = 1\n").unwrap();
+        assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn merge_tables_deep_merges_and_replaces() {
+        let mut base: toml::Table = toml::from_str(
+            r#"
+            model = "user-model"
+            tools = ["read", "bash"]
+            [plugins]
+            enabled = ["builtin:tools"]
+            [providers.openai]
+            base_url = "https://user"
+            "#,
+        )
+        .unwrap();
+        let project: toml::Table = toml::from_str(
+            r#"
+            model = "project-model"
+            [plugins]
+            disabled = ["builtin:web"]
+            [providers.openai]
+            base_url = "https://project"
+            "#,
+        )
+        .unwrap();
+
+        merge_tables(&mut base, project);
+        let settings: Settings = toml::Value::Table(base).try_into().unwrap();
+
+        assert_eq!(settings.model.as_deref(), Some("project-model"));
+        assert_eq!(settings.tools, ["read", "bash"]);
+        assert_eq!(settings.plugins.enabled, ["builtin:tools"]);
+        assert_eq!(settings.plugins.disabled, ["builtin:web"]);
+        assert_eq!(
+            settings.providers["openai"].base_url.as_deref(),
+            Some("https://project")
+        );
+    }
+
+    #[test]
+    fn load_merges_project_over_user() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(
+            config.join("settings.toml"),
+            "model = \"user\"\ntools = [\"read\"]\n",
+        )
+        .unwrap();
+
+        let project = dir.path().join("repo");
+        std::fs::create_dir_all(project.join(".lupo")).unwrap();
+        std::fs::write(project.join(".lupo/settings.toml"), "model = \"project\"\n").unwrap();
+
+        let paths = Paths::with_roots(
+            &config,
+            dir.path().join("data"),
+            dir.path().join("cache"),
+            dir.path().join("state"),
+        );
+        let settings = Settings::load(&paths, Some(&project)).unwrap();
+
+        assert_eq!(settings.model.as_deref(), Some("project"));
+        assert_eq!(settings.tools, ["read"]);
+    }
+
+    #[test]
+    fn load_without_files_is_default() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths::with_roots(
+            dir.path().join("config"),
+            dir.path().join("data"),
+            dir.path().join("cache"),
+            dir.path().join("state"),
+        );
+        assert_eq!(Settings::load(&paths, None).unwrap(), Settings::default());
+    }
+}
