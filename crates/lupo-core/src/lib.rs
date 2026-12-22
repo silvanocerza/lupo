@@ -1,13 +1,30 @@
 //! Core types shared across Lupo.
-//!
-//! Currently holds the configuration model (settings + XDG-aware paths).
-//! Message/content/usage/model types land here in Phase 1.
 
+pub mod content;
+pub mod message;
+pub mod model;
 pub mod paths;
 pub mod settings;
+pub mod tool;
+pub mod usage;
 
+pub use content::{ContentBlock, ImageContent, TextContent, ThinkingContent, ToolCall};
+pub use message::{
+    AssistantMessage, Message, StopReason, SystemMessage, ToolResultMessage, UserMessage,
+};
+pub use model::{Model, ThinkingLevel};
 pub use paths::Paths;
 pub use settings::{Plugins, ProviderConfig, Settings, SettingsError};
+pub use tool::ToolDefinition;
+pub use usage::{Cost, Usage};
 
 /// The version of Lupo this crate was built as part of.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// The current time in Unix milliseconds.
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
