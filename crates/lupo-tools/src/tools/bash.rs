@@ -62,12 +62,17 @@ impl Tool for BashTool {
             Err(err) => return ToolResult::error(format!("failed to run command: {err}")),
         };
 
-        let output = match timeout(Duration::from_secs(seconds), child.wait_with_output()).await {
+        let waited = tokio::select! {
+            biased;
+            () = context.cancel.cancelled() => {
+                return ToolResult::error("command cancelled");
+            }
+            result = timeout(Duration::from_secs(seconds), child.wait_with_output()) => result,
+        };
+        let output = match waited {
             Ok(Ok(output)) => output,
             Ok(Err(err)) => return ToolResult::error(format!("command failed: {err}")),
-            Err(_) => {
-                return ToolResult::error(format!("command timed out after {seconds}s"));
-            }
+            Err(_) => return ToolResult::error(format!("command timed out after {seconds}s")),
         };
 
         let mut text = String::from_utf8_lossy(&output.stdout).into_owned();

@@ -6,6 +6,7 @@
 
 use async_trait::async_trait;
 use lupo_core::ContentBlock;
+use tokio_util::sync::CancellationToken;
 
 /// The result of running a tool.
 #[derive(Debug, Clone, PartialEq)]
@@ -37,12 +38,14 @@ impl ToolOutcome {
 /// Executes tool calls on behalf of the agent.
 #[async_trait]
 pub trait ToolExecutor: Send + Sync {
-    /// Run the named tool with the given JSON arguments.
+    /// Run the named tool with the given JSON arguments. `cancel` is signalled
+    /// when the run is aborted.
     async fn execute(
         &self,
         name: &str,
         arguments: &serde_json::Value,
         call_id: &str,
+        cancel: CancellationToken,
     ) -> ToolOutcome;
 }
 
@@ -57,6 +60,7 @@ impl ToolExecutor for NoTools {
         name: &str,
         _arguments: &serde_json::Value,
         _call_id: &str,
+        _cancel: CancellationToken,
     ) -> ToolOutcome {
         ToolOutcome::error(format!("no tool executor is configured (called `{name}`)"))
     }

@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use async_trait::async_trait;
 use lupo_core::{ContentBlock, ToolDefinition};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 /// How a tool is exposed to the model.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -29,12 +30,23 @@ pub enum Exposure {
 pub struct ToolContext {
     /// The working directory.
     pub cwd: PathBuf,
+    /// Signalled when the run is aborted; long-running tools should watch it.
+    pub cancel: CancellationToken,
 }
 
 impl ToolContext {
-    /// A context rooted at `cwd`.
+    /// A context rooted at `cwd` with a fresh cancellation token.
     pub fn new(cwd: impl Into<PathBuf>) -> Self {
-        Self { cwd: cwd.into() }
+        Self {
+            cwd: cwd.into(),
+            cancel: CancellationToken::new(),
+        }
+    }
+
+    /// Use an existing cancellation token.
+    pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
+        self.cancel = cancel;
+        self
     }
 }
 

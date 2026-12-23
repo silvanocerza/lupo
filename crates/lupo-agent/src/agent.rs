@@ -254,7 +254,16 @@ impl Agent {
                 });
                 let outcome = match blocked {
                     Some(reason) => ToolOutcome::error(format!("blocked: {reason}")),
-                    None => self.executor.execute(&name, &arguments, &call.id).await,
+                    None => {
+                        let cancel = self.cancel.clone();
+                        tokio::select! {
+                            biased;
+                            () = cancel.cancelled() => ToolOutcome::error("cancelled"),
+                            outcome = self
+                                .executor
+                                .execute(&name, &arguments, &call.id, cancel.clone()) => outcome,
+                        }
+                    }
                 };
 
                 let mut after = Event::AfterToolCall(AfterToolCall {
@@ -392,6 +401,7 @@ mod tests {
             name: &str,
             _arguments: &serde_json::Value,
             _call_id: &str,
+            _cancel: CancellationToken,
         ) -> ToolOutcome {
             ToolOutcome::text(format!("ran {name}"))
         }
@@ -491,6 +501,60 @@ mod tests {
         assert_eq!(events.last(), Some(&AgentEvent::Done));
         // Only the user message was recorded; no assistant turn was completed.
         assert_eq!(agent.messages().len(), 1);
+    }
+
+    /// Waits until cancelled, then reports it.
+    struct SlowExecutor;
+
+    #[async_trait::async_trait]
+    impl ToolExecutor for SlowExecutor {
+        async fn execute(
+            &self,
+            _name: &str,
+            _arguments: &serde_json::Value,
+            _call_id: &str,
+            cancel: CancellationToken,
+        ) -> ToolOutcome {
+            cancel.cancelled().await;
+            ToolOutcome::error("cancelled")
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_interrupts_a_running_tool() {
+        let mut agent = Agent::new(
+            model(),
+            Arc::new(ScriptedProvider {
+                scripts: Mutex::new(VecDeque::from([vec![
+                    ProviderEvent::ToolCallDelta {
+                        index: 0,
+                        id: Some("c1".into()),
+                        name: Some("slow".into()),
+                        arguments: "{}".into(),
+                    },
+                    ProviderEvent::Done(lupo_core::StopReason::ToolUse),
+                ]])),
+            }),
+            Arc::new(SlowExecutor),
+        );
+        let token = agent.cancel_token();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            token.cancel();
+        });
+
+        let mut events = Vec::new();
+        agent
+            .run(user("hi"), &mut |event| events.push(event))
+            .await
+            .unwrap();
+
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallFinished { is_error: true, .. })),
+            "expected the tool call to be cancelled: {events:?}"
+        );
     }
 
     struct BlockPrompts;
