@@ -61,6 +61,11 @@ crates/
 - **Events:** one typed event bus (Pi-style in-process events) covering all
   lifecycle events, plus external command/HTTP hooks as the `builtin:hooks`
   plugin. Claude compatibility is a **separate** `builtin:claude-compat` plugin.
+  Core lifecycle events are a closed set; plugins may also emit **custom events**
+  namespaced as `<namespace>:<event>` on the same bus.
+- **Compaction:** core owns *when* (threshold/overflow triggers); a
+  plugin-provided `Compactor` owns *how* (the default ships as
+  `builtin:compaction` and can be replaced or disabled).
 - **Providers:** contributed by plugins; default is an OpenAI-compatible
   `reqwest` + SSE provider.
 - **Sessions:** SQLite via **`sqlx`**, fully normalized schema, plus a Pi JSONL

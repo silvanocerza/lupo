@@ -1175,6 +1175,7 @@ dependencies = [
 name = "lupo-plugins"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
  "lupo-core",
  "serde",
  "serde_json",
