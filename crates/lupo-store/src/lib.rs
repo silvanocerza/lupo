@@ -4,6 +4,7 @@
 //! The schema is normalized: sessions and their entries, with one detail table
 //! per entry kind.
 
+mod context;
 mod message;
 mod session;
 

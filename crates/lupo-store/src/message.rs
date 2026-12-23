@@ -1,7 +1,5 @@
 //! Message entries: writing and reading conversation messages.
 
-use std::collections::HashMap;
-
 use lupo_core::{
     AssistantMessage, ContentBlock, Message, StopReason, SystemMessage, ToolResultMessage, Usage,
     UserMessage,
@@ -70,13 +68,6 @@ struct BlockRow {
     namespace: Option<String>,
 }
 
-#[derive(sqlx::FromRow)]
-struct EntryRow {
-    id: String,
-    parent_id: Option<String>,
-    kind: String,
-}
-
 impl Store {
     /// Append a message as a new entry on top of `parent`, and make it the
     /// session's active leaf. Returns the new entry id.
@@ -87,12 +78,7 @@ impl Store {
         message: &Message,
     ) -> Result<String, StoreError> {
         let id = new_id();
-        let seq: i64 = sqlx::query_scalar(
-            "SELECT COALESCE(MAX(seq), 0) + 1 FROM entries WHERE session_id = ?",
-        )
-        .bind(session)
-        .fetch_one(self.pool())
-        .await?;
+        let seq = self.next_seq(session).await?;
 
         sqlx::query(
             "INSERT INTO entries (id, session_id, parent_id, kind, created_at, seq) \
@@ -204,44 +190,13 @@ impl Store {
 
     /// The messages on the active branch, from root to the active leaf.
     pub async fn branch(&self, session: &str) -> Result<Vec<StoredMessage>, StoreError> {
-        let Some(session) = self.get_session(session).await? else {
-            return Err(StoreError::Missing);
-        };
-        let Some(leaf) = session.active_leaf_id else {
-            return Ok(Vec::new());
-        };
-
-        let entries = sqlx::query_as::<_, EntryRow>(
-            "SELECT id, parent_id, kind FROM entries WHERE session_id = ?",
-        )
-        .bind(&session.id)
-        .fetch_all(self.pool())
-        .await?;
-        let entries: HashMap<String, EntryRow> = entries
-            .into_iter()
-            .map(|entry| (entry.id.clone(), entry))
-            .collect();
-
-        // Walk from the leaf to the root, then reverse.
-        let mut path = Vec::new();
-        let mut current = Some(leaf);
-        while let Some(id) = current {
-            let Some(entry) = entries.get(&id) else {
-                break;
-            };
-            current = entry.parent_id.clone();
-            path.push(entry.id.clone());
-        }
-        path.reverse();
-
         let mut messages = Vec::new();
-        for id in path {
-            let kind = entries.get(&id).map(|entry| entry.kind.as_str());
-            if kind == Some("message")
-                && let Some(message) = self.load_message(&id).await?
+        for entry in self.branch_entries(session).await? {
+            if entry.kind == "message"
+                && let Some(message) = self.load_message(&entry.id).await?
             {
                 messages.push(StoredMessage {
-                    entry_id: id,
+                    entry_id: entry.id,
                     message,
                 });
             }

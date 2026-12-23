@@ -1,6 +1,17 @@
-//! Session records.
+//! Session records and the entry tree walk.
+
+use std::collections::HashMap;
 
 use crate::{Store, StoreError, new_id, now_iso};
+
+/// One row of the `entries` tree, without its type-specific detail.
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct EntryRow {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub kind: String,
+    pub seq: i64,
+}
 
 /// A stored session.
 #[derive(Debug, Clone, PartialEq)]
@@ -107,8 +118,51 @@ impl Store {
         Ok(())
     }
 
-    /// List sessions, most recently updated first, with the total number of
-    /// entries in each.
+    /// The next per-session sequence number.
+    pub(crate) async fn next_seq(&self, session: &str) -> Result<i64, StoreError> {
+        let seq = sqlx::query_scalar(
+            "SELECT COALESCE(MAX(seq), 0) + 1 FROM entries WHERE session_id = ?",
+        )
+        .bind(session)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(seq)
+    }
+
+    /// The entries on the active branch, from root to the active leaf.
+    pub(crate) async fn branch_entries(&self, session: &str) -> Result<Vec<EntryRow>, StoreError> {
+        let Some(session) = self.get_session(session).await? else {
+            return Err(StoreError::Missing);
+        };
+        let Some(leaf) = session.active_leaf_id else {
+            return Ok(Vec::new());
+        };
+
+        let entries = sqlx::query_as::<_, EntryRow>(
+            "SELECT id, parent_id, kind, seq FROM entries WHERE session_id = ?",
+        )
+        .bind(&session.id)
+        .fetch_all(self.pool())
+        .await?;
+        let entries: HashMap<String, EntryRow> = entries
+            .into_iter()
+            .map(|entry| (entry.id.clone(), entry))
+            .collect();
+
+        let mut path = Vec::new();
+        let mut current = Some(leaf);
+        while let Some(id) = current {
+            let Some(entry) = entries.get(&id) else {
+                break;
+            };
+            current = entry.parent_id.clone();
+            path.push(entry.clone());
+        }
+        path.reverse();
+        Ok(path)
+    }
+
+    /// List sessions, most recently updated first.
     pub async fn list_sessions(&self) -> Result<Vec<Session>, StoreError> {
         let rows = sqlx::query_as::<_, SessionRow>(
             "SELECT id, name, cwd, parent_session_id, active_leaf_id, created_at, updated_at \
