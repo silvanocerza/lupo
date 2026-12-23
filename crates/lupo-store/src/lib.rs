@@ -4,6 +4,12 @@
 //! The schema is normalized: sessions and their entries, with one detail table
 //! per entry kind.
 
+mod message;
+mod session;
+
+pub use message::StoredMessage;
+pub use session::Session;
+
 use std::path::Path;
 
 use sqlx::SqlitePool;
@@ -38,7 +44,19 @@ impl Store {
     }
 }
 
-/// Errors opening or using the store.
+/// A fresh entry/session identifier.
+pub(crate) fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
+/// The current time as an RFC 3339 string.
+pub(crate) fn now_iso() -> String {
+    time::OffsetDateTime::now_utc()
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap_or_default()
+}
+
+/// Errors from the store.
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     /// A database operation failed.
@@ -50,6 +68,12 @@ pub enum StoreError {
     /// A filesystem operation failed.
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    /// A referenced session or entry does not exist.
+    #[error("session not found")]
+    Missing,
+    /// Stored data could not be interpreted.
+    #[error("invalid stored data: {0}")]
+    Decode(String),
 }
 
 #[cfg(test)]
