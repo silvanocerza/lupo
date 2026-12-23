@@ -92,29 +92,40 @@ impl Store {
         .execute(self.pool())
         .await?;
 
+        self.insert_message_rows(session, &id, message).await?;
+        self.set_active_leaf(session, Some(&id)).await?;
+        Ok(id)
+    }
+
+    /// Insert the `messages`, `content_blocks`, and role-specific rows for an
+    /// already-created entry.
+    pub(crate) async fn insert_message_rows(
+        &self,
+        session: &str,
+        entry: &str,
+        message: &Message,
+    ) -> Result<(), StoreError> {
         sqlx::query("INSERT INTO messages (entry_id, role, timestamp_ms) VALUES (?, ?, ?)")
-            .bind(&id)
+            .bind(entry)
             .bind(message.role())
             .bind(message.timestamp() as i64)
             .execute(self.pool())
             .await?;
 
         for (position, block) in message.content().iter().enumerate() {
-            self.insert_block(&id, position as i64, block).await?;
+            self.insert_block(entry, position as i64, block).await?;
         }
 
         match message {
             Message::Assistant(assistant) => {
-                self.insert_assistant(session, &id, assistant).await?;
+                self.insert_assistant(session, entry, assistant).await?;
             }
             Message::ToolResult(result) => {
-                self.insert_tool_result(&id, result).await?;
+                self.insert_tool_result(entry, result).await?;
             }
             _ => {}
         }
-
-        self.set_active_leaf(session, Some(&id)).await?;
-        Ok(id)
+        Ok(())
     }
 
     /// Load a message by its entry id.
@@ -204,7 +215,7 @@ impl Store {
         Ok(messages)
     }
 
-    async fn insert_block(
+    pub(crate) async fn insert_block(
         &self,
         entry: &str,
         position: i64,

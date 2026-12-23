@@ -5,9 +5,11 @@
 //! per entry kind.
 
 mod context;
+mod importer;
 mod message;
 mod session;
 
+pub use importer::{ImportError, ImportOutcome};
 pub use message::StoredMessage;
 pub use session::Session;
 
