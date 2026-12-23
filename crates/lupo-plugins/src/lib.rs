@@ -1,21 +1,31 @@
-//! Plugin runtime: manifests, discovery, registry, and the event bus.
+//! Plugin runtime: manifests, discovery, registry, resources, and the event bus.
 //!
-//! Phase 2.1 provides the [`Manifest`] (`lupo-plugin.toml`) schema and Phase 2.2
-//! the [`EventBus`]. Discovery, the registry, and the in-process/out-of-process
-//! hosts follow.
+//! - Phase 2.1: the [`Manifest`] (`lupo-plugin.toml`) schema.
+//! - Phase 2.2: the [`EventBus`] and lifecycle/custom [`Event`]s.
+//! - Phase 2.3: the [`Plugin`] trait and [`PluginRegistry`].
+//! - Phase 2.4: [`Discovery`] and [`TrustStore`].
+//! - Phase 2.5: declarative resources — [`Skill`]s, [`Command`]s, and [`Agent`]s.
 
+mod agent;
 pub mod bus;
+mod command;
 mod discovery;
 pub mod event;
+mod frontmatter;
 mod manifest;
 mod plugin;
 mod registry;
+mod skill;
 mod trust;
 
+pub use agent::{Agent, AgentError, load_agent_file, load_agents};
 pub use bus::{Decision, EventBus, EventHandler};
+pub use command::{Command, CommandError, load_command_file, load_commands};
 pub use discovery::{DiscoveredPlugin, Discovery, PluginSource};
 pub use event::{CustomEvent, Event, EventError};
+pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use manifest::{CommandSpec, MANIFEST_FILE, Manifest, ManifestError, Resources};
 pub use plugin::{Plugin, PluginApi, PluginError};
 pub use registry::PluginRegistry;
+pub use skill::{SKILL_FILE, Skill, SkillError, load_skill_file, load_skills};
 pub use trust::{TrustError, TrustStore};
