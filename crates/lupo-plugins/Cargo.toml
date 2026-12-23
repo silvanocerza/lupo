@@ -9,6 +9,7 @@ description = "Plugin runtime for Lupo: manifests, discovery, registry, and the 
 lupo-core = { path = "../lupo-core" }
 lupo-ai = { path = "../lupo-ai" }
 async-trait = { workspace = true }
+reqwest = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 toml = { workspace = true }

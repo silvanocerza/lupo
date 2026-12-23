@@ -121,7 +121,7 @@ impl EventHandler for RemoteEventHandler {
 
         if let Some(updated) = value.get("event")
             && let Ok(parsed) = serde_json::from_value::<Event>(updated.clone())
-            && std::mem::discriminant(&parsed) == std::mem::discriminant(event)
+            && parsed.is_same_kind(event)
         {
             *event = parsed;
         }

@@ -26,6 +26,39 @@ pub struct Settings {
     pub plugins: Plugins,
     /// Provider configuration keyed by provider name.
     pub providers: BTreeMap<String, ProviderConfig>,
+    /// External hooks run on lifecycle events.
+    pub hooks: Vec<HookConfig>,
+}
+
+/// An external hook: a command or HTTP endpoint run when an event fires.
+///
+/// Exactly one of `command` or `url` must be set. The event is passed as JSON on
+/// stdin (command) or as the POST body (url); the hook replies with
+/// `{ "decision": ..., "event"?: ... }`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct HookConfig {
+    /// Event name, e.g. `beforeToolCall` or a custom `namespace:event`.
+    pub event: String,
+    /// Optional matcher: the tool name for tool events.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matcher: Option<String>,
+    /// Command and arguments to run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<Vec<String>>,
+    /// URL to POST the event to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Timeout in seconds (default 30).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timeout_secs: Option<u64>,
+}
+
+impl HookConfig {
+    /// Whether exactly one target is set and the event is named.
+    pub fn is_valid(&self) -> bool {
+        !self.event.trim().is_empty() && self.command.is_some() != self.url.is_some()
+    }
 }
 
 /// Plugin discovery and enablement.

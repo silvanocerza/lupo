@@ -1178,6 +1178,7 @@ dependencies = [
  "async-trait",
  "lupo-ai",
  "lupo-core",
+ "reqwest",
  "serde",
  "serde_json",
  "tempfile",

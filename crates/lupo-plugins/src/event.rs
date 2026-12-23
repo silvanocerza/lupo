@@ -85,6 +85,12 @@ impl Event {
         }
     }
 
+    /// Whether `other` is the same variant (used when a plugin returns a
+    /// modified event to apply).
+    pub fn is_same_kind(&self, other: &Event) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other)
+    }
+
     /// Validate the event, e.g. after deserializing from the wire.
     pub fn validate(&self) -> Result<(), EventError> {
         match self {
