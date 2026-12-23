@@ -16,8 +16,14 @@ use lupo_core::{
 };
 use tokio_util::sync::CancellationToken;
 
+use lupo_plugins::event::{
+    AfterToolCall, BeforeAgentStart, BeforeToolCall, Context, MessageEnd as EventMessageEnd,
+    TurnEnd, TurnStart, UserPromptSubmit,
+};
+use lupo_plugins::{Decision, Event, EventBus};
+
 use crate::event::AgentEvent;
-use crate::executor::ToolExecutor;
+use crate::executor::{ToolExecutor, ToolOutcome};
 
 /// Errors from an agent run.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +47,7 @@ pub struct Agent {
     max_tokens: Option<u64>,
     temperature: Option<f32>,
     cancel: CancellationToken,
+    events: Option<Arc<EventBus>>,
 }
 
 impl Agent {
@@ -59,6 +66,7 @@ impl Agent {
             max_tokens: None,
             temperature: None,
             cancel: CancellationToken::new(),
+            events: None,
         }
     }
 
@@ -112,20 +120,74 @@ impl Agent {
         self.follow_up.push_back(message);
     }
 
+    /// Dispatch lifecycle events to an event bus.
+    pub fn with_events(mut self, bus: Arc<EventBus>) -> Self {
+        self.events = Some(bus);
+        self
+    }
+
+    async fn dispatch(&self, event: &mut Event) -> Decision {
+        match &self.events {
+            Some(bus) => bus.dispatch(event).await,
+            None => Decision::Continue,
+        }
+    }
+
     /// Run the loop with `input` as the next user message, emitting events.
     pub async fn run(
         &mut self,
         input: Message,
         on_event: &mut (dyn FnMut(AgentEvent) + Send),
     ) -> Result<(), AgentError> {
+        if let Message::User(user) = &input {
+            let text = user
+                .content
+                .iter()
+                .filter_map(ContentBlock::as_text)
+                .collect::<Vec<_>>()
+                .join("");
+            let mut event = Event::UserPromptSubmit(UserPromptSubmit { text });
+            let decision = self.dispatch(&mut event).await;
+            if decision.is_stop() {
+                on_event(AgentEvent::Error(decision_reason(&decision)));
+                on_event(AgentEvent::Done);
+                return Ok(());
+            }
+        }
+
         self.messages.push(input);
 
+        {
+            let mut event = Event::BeforeAgentStart(BeforeAgentStart {
+                system: self.system.clone(),
+                messages: self.messages.clone(),
+            });
+            self.dispatch(&mut event).await;
+            if let Event::BeforeAgentStart(start) = event {
+                self.system = start.system;
+                self.messages = start.messages;
+            }
+        }
+
+        let mut turn = 0u32;
         loop {
             on_event(AgentEvent::TurnStart);
+            turn += 1;
+            let mut turn_start = Event::TurnStart(TurnStart { turn });
+            self.dispatch(&mut turn_start).await;
+
+            let mut context = Event::Context(Context {
+                messages: self.messages.clone(),
+            });
+            self.dispatch(&mut context).await;
+            let messages = match context {
+                Event::Context(context) => context.messages,
+                _ => self.messages.clone(),
+            };
 
             let mut accumulator =
                 AssistantAccumulator::new(self.provider.name(), self.model.id.clone());
-            let mut stream = self.provider.stream(self.request()).await?;
+            let mut stream = self.provider.stream(self.request(messages)).await?;
             let mut aborted = false;
 
             loop {
@@ -163,33 +225,70 @@ impl Agent {
 
             let assistant = accumulator.finish();
             let tool_calls = tool_calls_of(&assistant);
+            let mut message_end = Event::MessageEnd(EventMessageEnd {
+                message: Message::Assistant(assistant.clone()),
+            });
+            self.dispatch(&mut message_end).await;
             on_event(AgentEvent::MessageEnd(assistant.clone()));
             self.messages.push(Message::Assistant(assistant));
 
             for call in &tool_calls {
-                on_event(AgentEvent::ToolCallStarted {
+                let mut before = Event::BeforeToolCall(BeforeToolCall {
                     id: call.id.clone(),
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 });
-                let outcome = self
-                    .executor
-                    .execute(&call.name, &call.arguments, &call.id)
-                    .await;
+                let blocked = match self.dispatch(&mut before).await {
+                    Decision::Continue => None,
+                    decision => Some(decision_reason(&decision)),
+                };
+                let (name, arguments) = match before {
+                    Event::BeforeToolCall(call) => (call.name, call.arguments),
+                    _ => (call.name.clone(), call.arguments.clone()),
+                };
+
+                on_event(AgentEvent::ToolCallStarted {
+                    id: call.id.clone(),
+                    name: name.clone(),
+                    arguments: arguments.clone(),
+                });
+                let outcome = match blocked {
+                    Some(reason) => ToolOutcome::error(format!("blocked: {reason}")),
+                    None => self.executor.execute(&name, &arguments, &call.id).await,
+                };
+
+                let mut after = Event::AfterToolCall(AfterToolCall {
+                    id: call.id.clone(),
+                    name: name.clone(),
+                    is_error: outcome.is_error,
+                    content: outcome.content.clone(),
+                });
+                self.dispatch(&mut after).await;
+                let outcome = match after {
+                    Event::AfterToolCall(call) => ToolOutcome {
+                        content: call.content,
+                        is_error: call.is_error,
+                    },
+                    _ => outcome,
+                };
+
                 on_event(AgentEvent::ToolCallFinished {
                     id: call.id.clone(),
-                    name: call.name.clone(),
+                    name: name.clone(),
                     is_error: outcome.is_error,
                     content: outcome.content.clone(),
                 });
                 self.messages.push(Message::ToolResult(ToolResultMessage {
                     tool_call_id: call.id.clone(),
-                    tool_name: call.name.clone(),
+                    tool_name: name,
                     content: outcome.content,
                     is_error: outcome.is_error,
                     timestamp: now_millis(),
                 }));
             }
+
+            let mut turn_end = Event::TurnEnd(TurnEnd { turn });
+            self.dispatch(&mut turn_end).await;
 
             let had_steering = !self.steering.is_empty();
             while let Some(message) = self.steering.pop_front() {
@@ -210,11 +309,11 @@ impl Agent {
         Ok(())
     }
 
-    fn request(&self) -> ChatRequest {
+    fn request(&self, messages: Vec<Message>) -> ChatRequest {
         ChatRequest {
             model: self.model.clone(),
             system: self.system.clone(),
-            messages: self.messages.clone(),
+            messages,
             tools: self.tools.clone(),
             thinking_level: self.thinking_level,
             max_tokens: self.max_tokens,
@@ -234,11 +333,19 @@ fn tool_calls_of(message: &AssistantMessage) -> Vec<ToolCall> {
         .collect()
 }
 
+fn decision_reason(decision: &Decision) -> String {
+    match decision {
+        Decision::Block { reason } | Decision::Cancel { reason } => reason.clone(),
+        Decision::Continue => String::new(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::executor::ToolOutcome;
     use lupo_ai::EventStream;
+    use lupo_plugins::EventHandler;
     use std::collections::VecDeque;
     use std::sync::Mutex;
 
@@ -384,5 +491,36 @@ mod tests {
         assert_eq!(events.last(), Some(&AgentEvent::Done));
         // Only the user message was recorded; no assistant turn was completed.
         assert_eq!(agent.messages().len(), 1);
+    }
+
+    struct BlockPrompts;
+
+    #[async_trait::async_trait]
+    impl EventHandler for BlockPrompts {
+        async fn handle(&self, event: &mut Event) -> Decision {
+            if matches!(event, Event::UserPromptSubmit(_)) {
+                return Decision::Block {
+                    reason: "no prompts".into(),
+                };
+            }
+            Decision::Continue
+        }
+    }
+
+    #[tokio::test]
+    async fn blocks_a_prompt_via_events() {
+        let mut bus = EventBus::new();
+        bus.subscribe(Arc::new(BlockPrompts));
+        let mut agent = agent(vec![vec![ProviderEvent::Done(lupo_core::StopReason::Stop)]])
+            .with_events(Arc::new(bus));
+
+        let mut events = Vec::new();
+        agent
+            .run(user("hi"), &mut |event| events.push(event))
+            .await
+            .unwrap();
+
+        assert!(events.iter().any(|e| matches!(e, AgentEvent::Error(_))));
+        assert!(agent.messages().is_empty());
     }
 }

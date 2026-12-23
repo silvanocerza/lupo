@@ -5,6 +5,7 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent, NoTools};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
+use lupo_plugins::{Discovery, HooksPlugin, PluginRegistry, RemotePlugin, TrustStore};
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 #[tokio::main]
@@ -26,7 +27,20 @@ async fn main() -> Result<()> {
 
     let project_root = std::env::current_dir().ok();
     let settings = Settings::load(&paths, project_root.as_deref())?;
-    let registry = lupo_ai::registry_from_settings(&settings)?;
+
+    let mut providers = lupo_ai::registry_from_settings(&settings)?;
+
+    // Project-local plugins load only when the project is already trusted.
+    let trust = TrustStore::load(paths.trust_file())?;
+    let project_trusted = project_root
+        .as_deref()
+        .is_some_and(|root| trust.is_trusted(root));
+
+    let plugins = load_plugins(&paths, project_root.as_deref(), &settings, project_trusted).await;
+    for provider in plugins.providers() {
+        providers.register(provider.clone());
+    }
+    let bus = Arc::new(plugins.build_bus());
 
     let (provider_name, model_id) = settings
         .model
@@ -38,7 +52,7 @@ async fn main() -> Result<()> {
                 paths.settings_file().display()
             )
         })?;
-    let provider = registry.get(provider_name).ok_or_else(|| {
+    let provider = providers.get(provider_name).ok_or_else(|| {
         eyre!(
             "provider `{provider_name}` is not configured in {}",
             paths.settings_file().display()
@@ -53,13 +67,69 @@ async fn main() -> Result<()> {
         max_tokens: 16_384,
         reasoning: false,
     };
-    let agent = Agent::new(model, provider, Arc::new(NoTools));
+    let agent = Agent::new(model, provider, Arc::new(NoTools)).with_events(bus);
 
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     tokio::spawn(run_agent(agent, input_rx, event_tx));
 
     lupo_tui::run(input_tx, event_rx).await
+}
+
+/// Register built-in and discovered plugins, then apply enablement settings.
+async fn load_plugins(
+    paths: &Paths,
+    project_root: Option<&std::path::Path>,
+    settings: &Settings,
+    project_trusted: bool,
+) -> PluginRegistry {
+    let mut plugins = PluginRegistry::new();
+
+    let hooks = HooksPlugin::new(settings.hooks.clone());
+    if let Err(err) = plugins.register(Arc::new(hooks), true).await {
+        tracing::warn!(error = %err, "failed to register builtin:hooks");
+    }
+
+    let discovery = Discovery::new(paths, project_root, settings, project_trusted);
+    for found in discovery.discover() {
+        if let Some(spec) = &found.manifest.command {
+            match RemotePlugin::spawn(found.name.clone(), spec).await {
+                Ok(plugin) => {
+                    if let Err(err) = plugins.register(Arc::new(plugin), false).await {
+                        tracing::warn!(plugin = %found.name, error = %err, "failed to register plugin");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(plugin = %found.name, error = %err, "failed to start plugin");
+                }
+            }
+        } else if found.manifest.native.is_some() {
+            tracing::warn!(plugin = %found.name, "compiled-in plugin manifests are not wired yet");
+        } else {
+            tracing::debug!(plugin = %found.name, "declarative plugin has no entry point yet");
+        }
+    }
+
+    // `plugins.enabled`, when set, acts as an allowlist; `plugins.disabled`
+    // always wins.
+    let names: Vec<String> = plugins.names().collect();
+    if !settings.plugins.enabled.is_empty() {
+        for name in &names {
+            if !settings
+                .plugins
+                .enabled
+                .iter()
+                .any(|enabled| enabled == name)
+            {
+                plugins.disable(name);
+            }
+        }
+    }
+    for name in &settings.plugins.disabled {
+        plugins.disable(name);
+    }
+
+    plugins
 }
 
 /// Owns the agent and runs one turn per submitted message.
