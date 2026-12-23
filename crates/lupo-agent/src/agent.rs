@@ -94,6 +94,12 @@ impl Agent {
         self
     }
 
+    /// Seed the conversation history (for example when resuming a session).
+    pub fn with_messages(mut self, messages: Vec<Message>) -> Self {
+        self.messages = messages;
+        self
+    }
+
     /// Set the tools advertised to the model.
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
         self.tools = tools;

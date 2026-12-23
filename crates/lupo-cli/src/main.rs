@@ -1,18 +1,98 @@
 mod builtins;
 mod logging;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{Discovery, HooksPlugin, PluginRegistry, RemotePlugin, TrustStore};
+use lupo_store::Store;
 use lupo_tools::ToolRegistry;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
+
+const HELP: &str = "\
+Lupo - a coding agent.
+
+USAGE:
+    lupo [--continue | --resume <id> | --sessions | --help]
+
+OPTIONS:
+    -c, --continue      Resume the most recent session for this directory
+        --resume <id>   Resume a session by id
+        --sessions      List stored sessions and exit
+        --import-pi <path>
+                        Import a Pi session `.jsonl` file, or every `.jsonl`
+                        under a directory (for example ~/.pi/agent/sessions),
+                        then exit
+    -h, --help          Show this help
+";
+
+/// A parsed command-line invocation.
+enum Cli {
+    /// Start a new session, or resume the given session id.
+    Run(Option<String>),
+    /// Resume the most recent session for the working directory.
+    Continue,
+    /// List stored sessions and exit.
+    List,
+    /// Import Pi session files and exit.
+    Import(PathBuf),
+    /// Print help and exit.
+    Help,
+}
+
+fn parse_args() -> Result<Cli> {
+    let mut args = std::env::args().skip(1);
+    let mut resume = None;
+    let mut import = None;
+    let mut list = false;
+    let mut continue_session = false;
+
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-c" | "--continue" => continue_session = true,
+            "--resume" => {
+                resume = Some(
+                    args.next()
+                        .ok_or_else(|| eyre!("--resume needs a session id"))?,
+                );
+            }
+            "--import-pi" => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| eyre!("--import-pi needs a path"))?;
+                import = Some(PathBuf::from(path));
+            }
+            "--sessions" => list = true,
+            "-h" | "--help" => return Ok(Cli::Help),
+            other => return Err(eyre!("unknown argument `{other}` (try --help)")),
+        }
+    }
+
+    if list {
+        Ok(Cli::List)
+    } else if let Some(path) = import {
+        Ok(Cli::Import(path))
+    } else if let Some(id) = resume {
+        Ok(Cli::Run(Some(id)))
+    } else if continue_session {
+        Ok(Cli::Continue)
+    } else {
+        Ok(Cli::Run(None))
+    }
+}
 
 #[tokio::main]
 async fn main() -> Result<()> {
     color_eyre::install()?;
+
+    let command = parse_args()?;
+    if matches!(command, Cli::Help) {
+        print!("{HELP}");
+        return Ok(());
+    }
 
     let paths = Paths::discover();
 
@@ -26,6 +106,25 @@ async fn main() -> Result<()> {
         }
     };
     tracing::info!(config_dir = %paths.config_dir.display(), "lupo starting");
+
+    let store = Arc::new(Store::open(&paths.sessions_db()).await?);
+
+    if let Cli::List = command {
+        for session in store.list_sessions().await? {
+            println!(
+                "{}\t{}\t{}\t{}",
+                session.id,
+                session.updated_at,
+                session.cwd,
+                session.name.unwrap_or_default()
+            );
+        }
+        return Ok(());
+    }
+
+    if let Cli::Import(path) = &command {
+        return import_pi_sessions(&store, path).await;
+    }
 
     let project_root = std::env::current_dir().ok();
     let settings = Settings::load(&paths, project_root.as_deref())?;
@@ -75,8 +174,27 @@ async fn main() -> Result<()> {
         max_tokens: 16_384,
         reasoning: false,
     };
+    let model_label = format!("{provider_name}/{model_id}");
 
     let cwd = project_root.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let cwd_label = cwd.to_string_lossy().into_owned();
+
+    let session = match command {
+        Cli::Run(Some(id)) => store
+            .get_session(&id)
+            .await?
+            .ok_or_else(|| eyre!("no session `{id}`"))?,
+        Cli::Continue => store
+            .list_sessions()
+            .await?
+            .into_iter()
+            .find(|session| session.cwd == cwd_label)
+            .ok_or_else(|| eyre!("no session to continue in {cwd_label}"))?,
+        _ => store.create_session(&cwd_label, None).await?,
+    };
+    tracing::info!(session = %session.id, "session ready");
+
+    let history = store.context(&session.id).await?;
     let executor = Arc::new(builtins::RegistryExecutor {
         registry: Arc::new(tools),
         cwd: cwd.clone(),
@@ -84,7 +202,8 @@ async fn main() -> Result<()> {
     let mut agent = Agent::new(model, provider, executor)
         .with_events(bus)
         .with_tools(definitions)
-        .with_cwd(cwd);
+        .with_cwd(cwd)
+        .with_messages(history.clone());
     if let Some(system) = &settings.system_prompt {
         agent = agent.with_system(system.clone());
     }
@@ -92,12 +211,73 @@ async fn main() -> Result<()> {
         agent = agent.with_append_system(append.clone());
     }
 
-    let model_label = format!("{provider_name}/{model_id}");
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
-    tokio::spawn(run_agent(agent, input_rx, event_tx));
+    let worker = run_agent(agent, store.clone(), session.id.clone(), input_rx, event_tx);
+    tokio::spawn(worker);
 
-    lupo_tui::run(input_tx, event_rx, Some(model_label)).await
+    lupo_tui::run(input_tx, event_rx, Some(model_label), history).await
+}
+
+/// Import a Pi session file, or every `.jsonl` under a directory.
+async fn import_pi_sessions(store: &Store, path: &Path) -> Result<()> {
+    if !path.exists() {
+        return Err(eyre!("path does not exist: {}", path.display()));
+    }
+    let files = if path.is_dir() {
+        jsonl_files(path)
+    } else {
+        vec![path.to_path_buf()]
+    };
+    if files.is_empty() {
+        eprintln!("no .jsonl files found under {}", path.display());
+        return Ok(());
+    }
+
+    let mut imported = 0usize;
+    let mut entries = 0usize;
+    let mut failed = 0usize;
+    for file in &files {
+        match store.import_pi_session(file).await {
+            Ok(outcome) => {
+                imported += 1;
+                entries += outcome.entries;
+                println!(
+                    "imported {} ({} entries) from {}",
+                    outcome.session_id,
+                    outcome.entries,
+                    file.display()
+                );
+            }
+            Err(err) => {
+                failed += 1;
+                eprintln!("skipped {}: {err}", file.display());
+            }
+        }
+    }
+    println!("imported {imported} session(s), {entries} entries; {failed} failed");
+    Ok(())
+}
+
+/// Collect `*.jsonl` files under `root`, sorted.
+fn jsonl_files(root: &Path) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    files
 }
 
 /// Register built-in and discovered plugins, then apply enablement settings.
@@ -161,13 +341,24 @@ async fn load_plugins(
     plugins
 }
 
-/// Owns the agent and runs one turn per submitted message.
+/// Owns the agent and runs one turn per submitted message, persisting the new
+/// messages after each turn.
 async fn run_agent(
     mut agent: Agent,
+    store: Arc<Store>,
+    session: String,
     mut input: UnboundedReceiver<String>,
     events: UnboundedSender<AgentEvent>,
 ) {
+    let mut parent = store
+        .get_session(&session)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|session| session.active_leaf_id);
+
     while let Some(text) = input.recv().await {
+        let before = agent.messages().len();
         let message = Message::User(UserMessage {
             content: vec![ContentBlock::text(text)],
             timestamp: now_millis(),
@@ -175,7 +366,22 @@ async fn run_agent(
         let mut emit = |event| {
             let _ = events.send(event);
         };
-        if let Err(err) = agent.run(message, &mut emit).await {
+        let result = agent.run(message, &mut emit).await;
+
+        // Persist whatever the turn added (the user message, the assistant
+        // message, and any tool results).
+        let new_messages: Vec<Message> = agent.messages()[before..].to_vec();
+        for message in &new_messages {
+            match store
+                .append_message(&session, parent.as_deref(), message)
+                .await
+            {
+                Ok(id) => parent = Some(id),
+                Err(err) => tracing::warn!(error = %err, "failed to persist message"),
+            }
+        }
+
+        if let Err(err) = result {
             let _ = events.send(AgentEvent::Error(err.to_string()));
             let _ = events.send(AgentEvent::Done);
         }

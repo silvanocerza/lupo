@@ -4,7 +4,7 @@ use std::cmp;
 use std::ops::Range;
 
 use lupo_agent::AgentEvent;
-use lupo_core::Usage;
+use lupo_core::{ContentBlock, Message, Usage};
 use ratatui::Frame;
 use ratatui::crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
@@ -20,9 +20,6 @@ use ratatui::widgets::{
 use ratatui_textarea::{Input, Key, TextArea};
 
 use crate::entry::Entry;
-
-/// The wrapped transcript: lines, per-entry row ranges, and the total height.
-type TranscriptLayout = (Vec<Line<'static>>, Vec<(Range<usize>, usize)>, usize);
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
@@ -41,6 +38,14 @@ pub struct App {
     hits: Vec<(Range<usize>, usize)>,
     /// The transcript viewport from the last draw.
     transcript_area: Rect,
+    /// Per-entry wrapped lines, cached until the entry or width changes.
+    rendered: Vec<Vec<Line<'static>>>,
+    /// The width `rendered` was produced for.
+    rendered_width: u16,
+    /// Whether `flat`/`hits` must be rebuilt before the next draw.
+    layout_dirty: bool,
+    /// The wrapped transcript lines, concatenated across entries.
+    flat: Vec<Line<'static>>,
     model: String,
     usage: Usage,
     history: Vec<String>,
@@ -68,11 +73,72 @@ impl App {
             stick_to_bottom: true,
             hits: Vec::new(),
             transcript_area: Rect::default(),
+            rendered: Vec::new(),
+            rendered_width: 0,
+            layout_dirty: true,
+            flat: Vec::new(),
             model: String::new(),
             usage: Usage::default(),
             history: Vec::new(),
             history_index: None,
         }
+    }
+
+    /// Replace the transcript with a prior conversation (for example when a
+    /// session is resumed). System messages are not shown.
+    pub fn load_history(&mut self, messages: &[Message]) {
+        self.transcript.clear();
+        for message in messages {
+            match message {
+                Message::User(user) => {
+                    let text = text_of(&user.content);
+                    if !text.is_empty() {
+                        self.transcript.push(Entry::User(text));
+                    }
+                }
+                Message::Assistant(assistant) => {
+                    for block in &assistant.content {
+                        match block {
+                            ContentBlock::Thinking(thinking) => {
+                                self.transcript
+                                    .push(Entry::Thinking(thinking.thinking.clone()));
+                            }
+                            ContentBlock::Text(text) if !text.text.is_empty() => {
+                                self.transcript.push(Entry::Assistant(text.text.clone()));
+                            }
+                            ContentBlock::ToolCall(call) => self.transcript.push(Entry::Tool {
+                                id: call.id.clone(),
+                                name: call.name.clone(),
+                                arguments: call.arguments.to_string(),
+                                result: None,
+                                is_error: false,
+                                expanded: false,
+                            }),
+                            _ => {}
+                        }
+                    }
+                }
+                Message::ToolResult(result) => {
+                    let text = text_of(&result.content);
+                    match self.transcript.iter_mut().rev().find(
+                        |entry| matches!(entry, Entry::Tool { id, .. } if id == &result.tool_call_id),
+                    ) {
+                        Some(Entry::Tool {
+                            result: slot,
+                            is_error,
+                            ..
+                        }) => {
+                            *slot = Some(text);
+                            *is_error = result.is_error;
+                        }
+                        _ => self.transcript.push(Entry::Notice(text)),
+                    }
+                }
+                Message::System(_) => {}
+            }
+        }
+        self.stick_to_bottom = true;
+        self.mark_all_dirty();
     }
 
     /// Set the model label shown in the status bar.
@@ -196,6 +262,7 @@ impl App {
         self.history_index = None;
         self.busy = true;
         self.stick_to_bottom = true;
+        self.layout_dirty = true;
         Some(text)
     }
 
@@ -255,14 +322,17 @@ impl App {
                 name,
                 arguments,
                 ..
-            } => self.transcript.push(Entry::Tool {
-                id,
-                name,
-                arguments: arguments.to_string(),
-                result: None,
-                is_error: false,
-                expanded: false,
-            }),
+            } => {
+                self.transcript.push(Entry::Tool {
+                    id,
+                    name,
+                    arguments: arguments.to_string(),
+                    result: None,
+                    is_error: false,
+                    expanded: false,
+                });
+                self.layout_dirty = true;
+            }
             AgentEvent::ToolCallFinished {
                 id,
                 content,
@@ -274,15 +344,20 @@ impl App {
                     .filter_map(|block| block.as_text())
                     .collect::<Vec<_>>()
                     .join("");
-                if let Some(Entry::Tool {
-                    result,
-                    is_error: flag,
-                    ..
-                }) = self.transcript.iter_mut().rev().find(
+                let index = self.transcript.iter().rposition(
                     |entry| matches!(entry, Entry::Tool { id: entry_id, .. } if entry_id == &id),
-                ) {
-                    *result = Some(text);
-                    *flag = is_error;
+                );
+                if let Some(index) = index {
+                    if let Entry::Tool {
+                        result,
+                        is_error: flag,
+                        ..
+                    } = &mut self.transcript[index]
+                    {
+                        *result = Some(text);
+                        *flag = is_error;
+                    }
+                    self.mark_entry_dirty(index);
                 }
             }
             AgentEvent::Usage(usage) => self.add_usage(&usage),
@@ -291,10 +366,12 @@ impl App {
                 self.transcript
                     .push(Entry::Notice(format!("error: {message}")));
                 self.busy = false;
+                self.layout_dirty = true;
             }
             AgentEvent::Aborted => {
                 self.transcript.push(Entry::Notice("aborted".into()));
                 self.busy = false;
+                self.layout_dirty = true;
             }
             AgentEvent::Done => self.busy = false,
         }
@@ -307,6 +384,7 @@ impl App {
             Some(Entry::Assistant(text)) => text.push_str(delta),
             _ => self.transcript.push(Entry::Assistant(delta.to_string())),
         }
+        self.mark_entry_dirty(self.transcript.len() - 1);
     }
 
     fn append_thinking(&mut self, delta: &str) {
@@ -314,6 +392,7 @@ impl App {
             Some(Entry::Thinking(text)) => text.push_str(delta),
             _ => self.transcript.push(Entry::Thinking(delta.to_string())),
         }
+        self.mark_entry_dirty(self.transcript.len() - 1);
     }
 
     fn scroll_up(&mut self, amount: u16) {
@@ -342,6 +421,7 @@ impl App {
                 *expanded = expand;
             }
         }
+        self.mark_all_dirty();
     }
 
     /// Toggle the tool entry under the pointer, if any.
@@ -360,28 +440,63 @@ impl App {
             && let Some(Entry::Tool { expanded, .. }) = self.transcript.get_mut(index)
         {
             *expanded = !*expanded;
+            self.mark_entry_dirty(index);
         }
     }
 
     /// Build the wrapped transcript lines, per-entry row ranges, and the total
     /// height. The renderer draws a slice of these lines, so the count is exact.
-    fn transcript_layout(&self, width: u16) -> TranscriptLayout {
-        let width = width.max(1) as usize;
-        let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut hits = Vec::new();
+    /// Rebuild the cached layout if the width changed or an entry is dirty.
+    fn ensure_layout(&mut self, width: u16) {
+        let width = width.max(1);
+        if width != self.rendered_width {
+            for lines in &mut self.rendered {
+                lines.clear();
+            }
+            self.rendered_width = width;
+            self.layout_dirty = true;
+        }
+        if !self.layout_dirty {
+            return;
+        }
+
+        self.rendered.resize(self.transcript.len(), Vec::new());
+        let mut flat = std::mem::take(&mut self.flat);
+        flat.clear();
+        let mut hits = Vec::with_capacity(self.transcript.len());
         let mut y = 0usize;
         for (index, entry) in self.transcript.iter().enumerate() {
             if index > 0 {
-                lines.push(Line::default());
+                flat.push(Line::default());
                 y += 1;
             }
-            let entry_lines = crate::wrap::wrap_lines(&entry.lines(), width);
-            let height = entry_lines.len().max(1);
+            if self.rendered[index].is_empty() {
+                self.rendered[index] = crate::wrap::wrap_lines(&entry.lines(), width as usize);
+            }
+            let height = self.rendered[index].len().max(1);
             hits.push((y..y + height, index));
             y += height;
-            lines.extend(entry_lines);
+            flat.extend(self.rendered[index].iter().cloned());
         }
-        (lines, hits, y)
+        self.flat = flat;
+        self.hits = hits;
+        self.layout_dirty = false;
+    }
+
+    /// Mark one entry's cached lines stale.
+    fn mark_entry_dirty(&mut self, index: usize) {
+        if let Some(lines) = self.rendered.get_mut(index) {
+            lines.clear();
+        }
+        self.layout_dirty = true;
+    }
+
+    /// Mark every entry's cached lines stale.
+    fn mark_all_dirty(&mut self) {
+        for lines in &mut self.rendered {
+            lines.clear();
+        }
+        self.layout_dirty = true;
     }
 
     /// Render the app into the frame.
@@ -396,42 +511,30 @@ impl App {
         let status = status_line(self.busy, &self.model, &self.usage);
         frame.render_widget(Paragraph::new(status), status_area);
 
+        self.ensure_layout(transcript_area.width);
+        let total = self.flat.len();
         let viewport = transcript_area.height as usize;
-        let (mut lines, mut hits, mut total) = self.transcript_layout(transcript_area.width);
-        let mut text_area = transcript_area;
-        let mut scroll_area = None;
-        // Reserve the right column for a scrollbar when the transcript overflows.
-        if total > viewport {
-            let [text_rect, scrollbar_rect] =
-                transcript_area.layout(&Layout::horizontal([Fill(1), Length(1)]));
-            text_area = text_rect;
-            scroll_area = Some(scrollbar_rect);
-            (lines, hits, total) = self.transcript_layout(text_area.width);
-        }
-
         let max_scroll = total.saturating_sub(viewport) as u16;
         if self.stick_to_bottom {
             self.scroll = max_scroll;
         }
         self.scroll = self.scroll.min(max_scroll);
-        self.hits = hits;
-        self.transcript_area = text_area;
+        self.transcript_area = transcript_area;
 
-        // Render exactly the visible window; do not rely on Paragraph scrolling.
-        let start = (self.scroll as usize).min(lines.len());
-        let end = (start + viewport).min(lines.len());
-        let visible = lines[start..end].to_vec();
-        frame.render_widget(Paragraph::new(Text::from(visible)), text_area);
+        // Render exactly the visible window from the cached lines.
+        let start = (self.scroll as usize).min(total);
+        let end = (start + viewport).min(total);
+        let visible = self.flat[start..end].to_vec();
+        frame.render_widget(Paragraph::new(Text::from(visible)), transcript_area);
 
-        if let Some(area) = scroll_area {
-            // `content_length` is the number of scroll positions, so the thumb
-            // reaches the bottom at the maximum offset (not the line count).
+        // Draw the scrollbar over the right edge when the transcript overflows.
+        if total > viewport {
             let mut state = ScrollbarState::new(max_scroll as usize + 1)
                 .position(self.scroll as usize)
                 .viewport_content_length(viewport);
             frame.render_stateful_widget(
                 Scrollbar::new(ScrollbarOrientation::VerticalRight),
-                area,
+                transcript_area,
                 &mut state,
             );
         }
@@ -439,6 +542,15 @@ impl App {
         self.input.set_block(input_block(self.busy));
         self.input.render(input_area, frame.buffer_mut());
     }
+}
+
+/// Concatenate the text blocks of a message.
+fn text_of(blocks: &[ContentBlock]) -> String {
+    blocks
+        .iter()
+        .filter_map(ContentBlock::as_text)
+        .collect::<Vec<_>>()
+        .join("")
 }
 
 fn status_line(busy: bool, model: &str, usage: &Usage) -> Line<'static> {
@@ -483,7 +595,7 @@ fn input_block(busy: bool) -> Block<'static> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use lupo_core::ContentBlock;
+    use lupo_core::{AssistantMessage, StopReason, ToolResultMessage, UserMessage};
 
     fn key(key: Key) -> Input {
         Input {
@@ -579,6 +691,39 @@ mod tests {
         }));
         assert_eq!(app.usage.input, 10);
         assert_eq!(app.usage.total_tokens, 15);
+    }
+
+    #[test]
+    fn loads_history_into_the_transcript() {
+        let mut app = App::new();
+        let messages = vec![
+            Message::User(UserMessage {
+                content: vec![ContentBlock::text("hi")],
+                timestamp: 1,
+            }),
+            Message::Assistant(AssistantMessage {
+                content: vec![ContentBlock::tool_call("c1", "read", serde_json::json!({}))],
+                provider: "p".into(),
+                model: "m".into(),
+                stop_reason: StopReason::ToolUse,
+                usage: Usage::default(),
+                timestamp: 2,
+            }),
+            Message::ToolResult(ToolResultMessage {
+                tool_call_id: "c1".into(),
+                tool_name: "read".into(),
+                content: vec![ContentBlock::text("out")],
+                is_error: false,
+                timestamp: 3,
+            }),
+        ];
+        app.load_history(&messages);
+        assert_eq!(app.transcript().len(), 2);
+        assert!(matches!(app.transcript()[0], Entry::User(_)));
+        match &app.transcript()[1] {
+            Entry::Tool { result, .. } => assert_eq!(result.as_deref(), Some("out")),
+            other => panic!("expected tool entry, got {other:?}"),
+        }
     }
 
     #[test]

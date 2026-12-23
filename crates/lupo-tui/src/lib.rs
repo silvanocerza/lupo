@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use color_eyre::eyre::Result;
 use lupo_agent::AgentEvent;
+use lupo_core::Message;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::execute;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
@@ -24,16 +25,19 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 /// Run the interactive UI until the user quits.
 ///
 /// Submitted messages are sent on `input`; agent events are read from `events`;
-/// `model` is shown in the status bar.
+/// `model` is shown in the status bar; `history` seeds the transcript (for
+/// example when a session is resumed).
 pub async fn run(
     input: UnboundedSender<String>,
     mut events: UnboundedReceiver<AgentEvent>,
     model: Option<String>,
+    history: Vec<Message>,
 ) -> Result<()> {
     let mut app = App::new();
     if let Some(model) = model {
         app = app.with_model(model);
     }
+    app.load_history(&history);
 
     // Crossterm's `event::read` is blocking, so read events on a dedicated
     // thread and forward them to the async loop.

@@ -1359,6 +1359,7 @@ dependencies = [
  "lupo-ai",
  "lupo-core",
  "lupo-plugins",
+ "lupo-store",
  "lupo-tools",
  "lupo-tui",
  "serde_json",

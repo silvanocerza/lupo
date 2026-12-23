@@ -14,6 +14,7 @@ lupo-core = { path = "../lupo-core" }
 lupo-ai = { path = "../lupo-ai" }
 lupo-agent = { path = "../lupo-agent" }
 lupo-plugins = { path = "../lupo-plugins" }
+lupo-store = { path = "../lupo-store" }
 lupo-tools = { path = "../lupo-tools" }
 lupo-tui = { path = "../lupo-tui" }
 async-trait = { workspace = true }
