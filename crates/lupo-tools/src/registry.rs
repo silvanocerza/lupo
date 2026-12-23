@@ -55,17 +55,21 @@ impl ToolRegistry {
             .collect()
     }
 
-    /// Execute a tool by name. Unknown tools produce an error result.
+    /// Execute a tool by name. Unknown tools produce an error result, and
+    /// arguments that fail the tool's schema are rejected before execution.
     pub async fn execute(
         &self,
         name: &str,
         arguments: &Value,
         context: &ToolContext,
     ) -> ToolResult {
-        match self.tools.get(name) {
-            Some(tool) => tool.execute(arguments, context).await,
-            None => ToolResult::error(format!("unknown tool `{name}`")),
+        let Some(tool) = self.tools.get(name) else {
+            return ToolResult::error(format!("unknown tool `{name}`"));
+        };
+        if let Err(err) = crate::schema::validate(&tool.definition().parameters, arguments) {
+            return ToolResult::error(err.to_string());
         }
+        tool.execute(arguments, context).await
     }
 }
 
@@ -109,6 +113,42 @@ mod tests {
         assert_eq!(registry.names().collect::<Vec<_>>(), ["read"]);
         let result = registry.execute("read", &json!({}), &context()).await;
         assert_eq!(result, ToolResult::text("ran read"));
+    }
+
+    struct StrictTool;
+
+    #[async_trait::async_trait]
+    impl Tool for StrictTool {
+        fn definition(&self) -> ToolDefinition {
+            ToolDefinition::new(
+                "strict",
+                "requires a path",
+                json!({
+                    "type": "object",
+                    "required": ["path"],
+                    "properties": { "path": { "type": "string" } }
+                }),
+            )
+        }
+
+        async fn execute(&self, _arguments: &Value, _context: &ToolContext) -> ToolResult {
+            ToolResult::text("ran")
+        }
+    }
+
+    #[tokio::test]
+    async fn rejects_arguments_that_fail_the_schema() {
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(StrictTool));
+
+        let result = registry.execute("strict", &json!({}), &context()).await;
+        assert!(result.is_error);
+        assert_eq!(result.content[0].as_text(), Some("path: missing"));
+
+        let ok = registry
+            .execute("strict", &json!({ "path": "a" }), &context())
+            .await;
+        assert_eq!(ok, ToolResult::text("ran"));
     }
 
     #[tokio::test]
