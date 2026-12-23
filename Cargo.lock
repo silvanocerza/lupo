@@ -1240,6 +1240,7 @@ dependencies = [
  "ratatui-textarea",
  "serde_json",
  "tokio",
+ "unicode-width",
 ]
 
 [[package]]

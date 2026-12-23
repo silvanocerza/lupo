@@ -19,9 +19,8 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 # Shared third-party dependencies. Members opt in with `{ workspace = true }`.
 color-eyre = "0.6.5"
-# `unstable-rendered-line-info` provides Paragraph::line_count, used to clamp
-# transcript scrolling to the wrapped height.
-ratatui = { version = "0.30.2", features = ["unstable-rendered-line-info"] }
+ratatui = "0.30.2"
+unicode-width = "0.2"
 ratatui-textarea = "0.9.2"
 
 tokio = { version = "1", features = ["full"] }

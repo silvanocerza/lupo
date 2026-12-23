@@ -8,6 +8,7 @@
 mod app;
 mod entry;
 mod markdown;
+mod wrap;
 
 pub use app::App;
 pub use entry::Entry;

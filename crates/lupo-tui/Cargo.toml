@@ -12,6 +12,7 @@ color-eyre = { workspace = true }
 ratatui = { workspace = true }
 ratatui-textarea = { workspace = true }
 tokio = { workspace = true }
+unicode-width = { workspace = true }
 
 [dev-dependencies]
 serde_json = { workspace = true }

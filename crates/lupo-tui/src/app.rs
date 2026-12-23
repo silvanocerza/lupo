@@ -14,10 +14,15 @@ use ratatui::layout::{Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, Borders, Paragraph, Widget, Wrap};
+use ratatui::widgets::{
+    Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Widget,
+};
 use ratatui_textarea::{Input, Key, TextArea};
 
 use crate::entry::Entry;
+
+/// The wrapped transcript: lines, per-entry row ranges, and the total height.
+type TranscriptLayout = (Vec<Line<'static>>, Vec<(Range<usize>, usize)>, usize);
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
@@ -358,9 +363,10 @@ impl App {
         }
     }
 
-    /// Build the transcript text, per-entry row ranges, and the total height.
-    fn transcript_layout(&self, width: u16) -> (Text<'static>, Vec<(Range<usize>, usize)>, usize) {
-        let width = width.max(1);
+    /// Build the wrapped transcript lines, per-entry row ranges, and the total
+    /// height. The renderer draws a slice of these lines, so the count is exact.
+    fn transcript_layout(&self, width: u16) -> TranscriptLayout {
+        let width = width.max(1) as usize;
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut hits = Vec::new();
         let mut y = 0usize;
@@ -369,16 +375,13 @@ impl App {
                 lines.push(Line::default());
                 y += 1;
             }
-            let entry_lines = entry.lines();
-            let height = Paragraph::new(Text::from(entry_lines.clone()))
-                .wrap(Wrap { trim: false })
-                .line_count(width)
-                .max(1);
+            let entry_lines = crate::wrap::wrap_lines(&entry.lines(), width);
+            let height = entry_lines.len().max(1);
             hits.push((y..y + height, index));
             y += height;
             lines.extend(entry_lines);
         }
-        (Text::from(lines), hits, y)
+        (lines, hits, y)
     }
 
     /// Render the app into the frame.
@@ -393,21 +396,45 @@ impl App {
         let status = status_line(self.busy, &self.model, &self.usage);
         frame.render_widget(Paragraph::new(status), status_area);
 
-        let (text, hits, total) = self.transcript_layout(transcript_area.width);
         let viewport = transcript_area.height as usize;
+        let (mut lines, mut hits, mut total) = self.transcript_layout(transcript_area.width);
+        let mut text_area = transcript_area;
+        let mut scroll_area = None;
+        // Reserve the right column for a scrollbar when the transcript overflows.
+        if total > viewport {
+            let [text_rect, scrollbar_rect] =
+                transcript_area.layout(&Layout::horizontal([Fill(1), Length(1)]));
+            text_area = text_rect;
+            scroll_area = Some(scrollbar_rect);
+            (lines, hits, total) = self.transcript_layout(text_area.width);
+        }
+
         let max_scroll = total.saturating_sub(viewport) as u16;
         if self.stick_to_bottom {
             self.scroll = max_scroll;
         }
         self.scroll = self.scroll.min(max_scroll);
         self.hits = hits;
-        self.transcript_area = transcript_area;
-        frame.render_widget(
-            Paragraph::new(text)
-                .wrap(Wrap { trim: false })
-                .scroll((self.scroll, 0)),
-            transcript_area,
-        );
+        self.transcript_area = text_area;
+
+        // Render exactly the visible window; do not rely on Paragraph scrolling.
+        let start = (self.scroll as usize).min(lines.len());
+        let end = (start + viewport).min(lines.len());
+        let visible = lines[start..end].to_vec();
+        frame.render_widget(Paragraph::new(Text::from(visible)), text_area);
+
+        if let Some(area) = scroll_area {
+            // `content_length` is the number of scroll positions, so the thumb
+            // reaches the bottom at the maximum offset (not the line count).
+            let mut state = ScrollbarState::new(max_scroll as usize + 1)
+                .position(self.scroll as usize)
+                .viewport_content_length(viewport);
+            frame.render_stateful_widget(
+                Scrollbar::new(ScrollbarOrientation::VerticalRight),
+                area,
+                &mut state,
+            );
+        }
 
         self.input.set_block(input_block(self.busy));
         self.input.render(input_area, frame.buffer_mut());

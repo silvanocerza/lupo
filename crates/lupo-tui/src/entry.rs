@@ -71,28 +71,17 @@ impl Entry {
                     Span::styled(arguments.clone(), Style::new().fg(Color::DarkGray)),
                 ])];
                 if *expanded && let Some(result) = result {
-                    lines.extend(text_lines(result, Style::new().fg(color)).into_iter().map(
-                        |line| {
-                            let mut spans = vec![Span::raw("   ")];
-                            spans.extend(line.spans);
-                            Line::from(spans)
-                        },
-                    ));
+                    for line in result.lines() {
+                        lines.push(Line::from(Span::styled(
+                            format!("   {line}"),
+                            Style::new().fg(color),
+                        )));
+                    }
                 }
                 lines
             }
         }
     }
-}
-
-/// Split text into lines with a base style, using one empty line for empty text.
-fn text_lines(text: &str, style: Style) -> Vec<Line<'static>> {
-    if text.is_empty() {
-        return vec![Line::default()];
-    }
-    text.lines()
-        .map(|line| Line::from(Span::styled(line.to_string(), style)))
-        .collect()
 }
 
 #[cfg(test)]
