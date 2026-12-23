@@ -36,6 +36,8 @@ async-trait = "0.1"
 eventsource-stream = "0.2"
 glob = "0.3"
 regex = "1"
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+time = { version = "0.3", features = ["formatting"] }
 
 thiserror = "2"
 tempfile = "3"
