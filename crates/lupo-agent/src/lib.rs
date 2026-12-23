@@ -7,6 +7,7 @@
 mod agent;
 mod event;
 mod executor;
+pub mod prompt;
 
 pub use agent::{Agent, AgentError};
 pub use event::AgentEvent;

@@ -6,6 +6,7 @@
 //! follow-up messages start another run once the current work settles.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use futures::StreamExt;
@@ -24,6 +25,7 @@ use lupo_plugins::{Decision, Event, EventBus};
 
 use crate::event::AgentEvent;
 use crate::executor::{ToolExecutor, ToolOutcome};
+use crate::prompt;
 
 /// Errors from an agent run.
 #[derive(Debug, thiserror::Error)]
@@ -39,6 +41,8 @@ pub struct Agent {
     provider: Arc<dyn Provider>,
     executor: Arc<dyn ToolExecutor>,
     system: Option<String>,
+    append_system: Option<String>,
+    cwd: PathBuf,
     tools: Vec<ToolDefinition>,
     messages: Vec<Message>,
     steering: VecDeque<Message>,
@@ -58,6 +62,8 @@ impl Agent {
             provider,
             executor,
             system: None,
+            append_system: None,
+            cwd: std::env::current_dir().unwrap_or_default(),
             tools: Vec::new(),
             messages: Vec::new(),
             steering: VecDeque::new(),
@@ -70,9 +76,21 @@ impl Agent {
         }
     }
 
-    /// Set the system prompt.
+    /// Replace the base instructions of the system prompt.
     pub fn with_system(mut self, system: impl Into<String>) -> Self {
         self.system = Some(system.into());
+        self
+    }
+
+    /// Append a block to the system prompt.
+    pub fn with_append_system(mut self, append: impl Into<String>) -> Self {
+        self.append_system = Some(append.into());
+        self
+    }
+
+    /// Set the working directory used in the system prompt and tool context.
+    pub fn with_cwd(mut self, cwd: impl Into<PathBuf>) -> Self {
+        self.cwd = cwd.into();
         self
     }
 
@@ -319,9 +337,15 @@ impl Agent {
     }
 
     fn request(&self, messages: Vec<Message>) -> ChatRequest {
+        let system = prompt::build(&prompt::PromptContext {
+            cwd: &self.cwd,
+            tools: &self.tools,
+            custom: self.system.as_deref(),
+            append: self.append_system.as_deref(),
+        });
         ChatRequest {
             model: self.model.clone(),
-            system: self.system.clone(),
+            system: Some(system),
             messages,
             tools: self.tools.clone(),
             thinking_level: self.thinking_level,
