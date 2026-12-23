@@ -92,11 +92,12 @@ async fn main() -> Result<()> {
         agent = agent.with_append_system(append.clone());
     }
 
+    let model_label = format!("{provider_name}/{model_id}");
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     tokio::spawn(run_agent(agent, input_rx, event_tx));
 
-    lupo_tui::run(input_tx, event_rx).await
+    lupo_tui::run(input_tx, event_rx, Some(model_label)).await
 }
 
 /// Register built-in and discovered plugins, then apply enablement settings.

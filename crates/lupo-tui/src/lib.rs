@@ -22,12 +22,17 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 
 /// Run the interactive UI until the user quits.
 ///
-/// Submitted messages are sent on `input`; agent events are read from `events`.
+/// Submitted messages are sent on `input`; agent events are read from `events`;
+/// `model` is shown in the status bar.
 pub async fn run(
     input: UnboundedSender<String>,
     mut events: UnboundedReceiver<AgentEvent>,
+    model: Option<String>,
 ) -> Result<()> {
     let mut app = App::new();
+    if let Some(model) = model {
+        app = app.with_model(model);
+    }
 
     // Crossterm's `event::read` is blocking, so read events on a dedicated
     // thread and forward them to the async loop.

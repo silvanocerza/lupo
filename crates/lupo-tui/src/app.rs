@@ -1,12 +1,16 @@
 //! The TUI application state and rendering.
 
 use std::cmp;
+use std::ops::Range;
 
 use lupo_agent::AgentEvent;
+use lupo_core::Usage;
 use ratatui::Frame;
-use ratatui::crossterm::event::{Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
+use ratatui::crossterm::event::{
+    Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
+};
 use ratatui::layout::Constraint::{Fill, Length};
-use ratatui::layout::Layout;
+use ratatui::layout::{Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
@@ -24,11 +28,18 @@ const SCROLL_PAGE: u16 = 10;
 pub struct App {
     exit: bool,
     busy: bool,
-    expand_tools: bool,
     transcript: Vec<Entry>,
     input: TextArea<'static>,
     scroll: u16,
     stick_to_bottom: bool,
+    /// Transcript row ranges per entry, for click hit-testing.
+    hits: Vec<(Range<usize>, usize)>,
+    /// The transcript viewport from the last draw.
+    transcript_area: Rect,
+    model: String,
+    usage: Usage,
+    history: Vec<String>,
+    history_index: Option<usize>,
 }
 
 impl Default for App {
@@ -46,12 +57,23 @@ impl App {
         Self {
             exit: false,
             busy: false,
-            expand_tools: false,
             transcript: Vec::new(),
             input,
             scroll: 0,
             stick_to_bottom: true,
+            hits: Vec::new(),
+            transcript_area: Rect::default(),
+            model: String::new(),
+            usage: Usage::default(),
+            history: Vec::new(),
+            history_index: None,
         }
+    }
+
+    /// Set the model label shown in the status bar.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
+        self
     }
 
     /// Whether the user asked to quit.
@@ -74,7 +96,7 @@ impl App {
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
-                    self.expand_tools = !self.expand_tools;
+                    self.toggle_all_tools();
                     return None;
                 }
                 match key.code {
@@ -93,6 +115,9 @@ impl App {
                 match mouse.kind {
                     MouseEventKind::ScrollUp => self.scroll_up(SCROLL_STEP),
                     MouseEventKind::ScrollDown => self.scroll_down(SCROLL_STEP),
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.handle_click(mouse.column, mouse.row)
+                    }
                     _ => {}
                 }
                 None
@@ -125,7 +150,26 @@ impl App {
                 alt: false,
                 shift: false,
             } => self.submit(),
+            Input {
+                key: Key::Up,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } if self.input.is_empty() || self.history_index.is_some() => {
+                self.history_prev();
+                None
+            }
+            Input {
+                key: Key::Down,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } if self.history_index.is_some() => {
+                self.history_next();
+                None
+            }
             input => {
+                self.history_index = None;
                 self.input.input(input);
                 None
             }
@@ -143,9 +187,56 @@ impl App {
             return None;
         }
         self.transcript.push(Entry::User(text.clone()));
+        self.history.push(text.clone());
+        self.history_index = None;
         self.busy = true;
         self.stick_to_bottom = true;
         Some(text)
+    }
+
+    /// Recall the previous submitted message.
+    fn history_prev(&mut self) {
+        if self.history.is_empty() {
+            return;
+        }
+        let index = match self.history_index {
+            Some(index) => index.saturating_sub(1),
+            None => self.history.len() - 1,
+        };
+        self.history_index = Some(index);
+        let text = self.history[index].clone();
+        self.set_input(&text);
+    }
+
+    /// Move forward through history, clearing past the end.
+    fn history_next(&mut self) {
+        let Some(index) = self.history_index else {
+            return;
+        };
+        if index + 1 >= self.history.len() {
+            self.history_index = None;
+            self.set_input("");
+        } else {
+            let next = index + 1;
+            self.history_index = Some(next);
+            let text = self.history[next].clone();
+            self.set_input(&text);
+        }
+    }
+
+    fn set_input(&mut self, text: &str) {
+        self.input.select_all();
+        self.input.cut();
+        if !text.is_empty() {
+            self.input.insert_str(text);
+        }
+    }
+
+    fn add_usage(&mut self, usage: &Usage) {
+        self.usage.input += usage.input;
+        self.usage.output += usage.output;
+        self.usage.total_tokens += usage.total_tokens;
+        self.usage.cost.total += usage.cost.total;
     }
 
     /// Fold an agent event into the transcript.
@@ -165,6 +256,7 @@ impl App {
                 arguments: arguments.to_string(),
                 result: None,
                 is_error: false,
+                expanded: false,
             }),
             AgentEvent::ToolCallFinished {
                 id,
@@ -188,7 +280,8 @@ impl App {
                     *flag = is_error;
                 }
             }
-            AgentEvent::MessageEnd(_) | AgentEvent::Usage(_) => {}
+            AgentEvent::Usage(usage) => self.add_usage(&usage),
+            AgentEvent::MessageEnd(_) => {}
             AgentEvent::Error(message) => {
                 self.transcript
                     .push(Entry::Notice(format!("error: {message}")));
@@ -228,15 +321,64 @@ impl App {
         self.scroll = self.scroll.saturating_add(amount);
     }
 
-    fn transcript_text(&self) -> Text<'static> {
+    /// Expand all tool output if any is collapsed, otherwise collapse all.
+    fn toggle_all_tools(&mut self) {
+        let expand = self.transcript.iter().any(|entry| {
+            matches!(
+                entry,
+                Entry::Tool {
+                    expanded: false,
+                    ..
+                }
+            )
+        });
+        for entry in &mut self.transcript {
+            if let Entry::Tool { expanded, .. } = entry {
+                *expanded = expand;
+            }
+        }
+    }
+
+    /// Toggle the tool entry under the pointer, if any.
+    fn handle_click(&mut self, column: u16, row: u16) {
+        let area = self.transcript_area;
+        if !area.contains(Position::new(column, row)) {
+            return;
+        }
+        let content_y = self.scroll as usize + (row - area.y) as usize;
+        let index = self
+            .hits
+            .iter()
+            .find(|(range, _)| range.contains(&content_y))
+            .map(|(_, index)| *index);
+        if let Some(index) = index
+            && let Some(Entry::Tool { expanded, .. }) = self.transcript.get_mut(index)
+        {
+            *expanded = !*expanded;
+        }
+    }
+
+    /// Build the transcript text, per-entry row ranges, and the total height.
+    fn transcript_layout(&self, width: u16) -> (Text<'static>, Vec<(Range<usize>, usize)>, usize) {
+        let width = width.max(1);
         let mut lines: Vec<Line<'static>> = Vec::new();
+        let mut hits = Vec::new();
+        let mut y = 0usize;
         for (index, entry) in self.transcript.iter().enumerate() {
             if index > 0 {
                 lines.push(Line::default());
+                y += 1;
             }
-            lines.extend(entry.lines(self.expand_tools));
+            let entry_lines = entry.lines();
+            let height = Paragraph::new(Text::from(entry_lines.clone()))
+                .wrap(Wrap { trim: false })
+                .line_count(width)
+                .max(1);
+            hits.push((y..y + height, index));
+            y += height;
+            lines.extend(entry_lines);
         }
-        Text::from(lines)
+        (Text::from(lines), hits, y)
     }
 
     /// Render the app into the frame.
@@ -248,18 +390,18 @@ impl App {
             Length(input_height),
         ]));
 
-        frame.render_widget(Paragraph::new(status_line(self.busy)), status_area);
+        let status = status_line(self.busy, &self.model, &self.usage);
+        frame.render_widget(Paragraph::new(status), status_area);
 
-        let text = self.transcript_text();
-        let total = Paragraph::new(text.clone())
-            .wrap(Wrap { trim: false })
-            .line_count(transcript_area.width);
+        let (text, hits, total) = self.transcript_layout(transcript_area.width);
         let viewport = transcript_area.height as usize;
         let max_scroll = total.saturating_sub(viewport) as u16;
         if self.stick_to_bottom {
             self.scroll = max_scroll;
         }
         self.scroll = self.scroll.min(max_scroll);
+        self.hits = hits;
+        self.transcript_area = transcript_area;
         frame.render_widget(
             Paragraph::new(text)
                 .wrap(Wrap { trim: false })
@@ -272,21 +414,34 @@ impl App {
     }
 }
 
-fn status_line(busy: bool) -> Line<'static> {
-    let state = if busy {
-        Span::styled("working…", Style::new().fg(Color::Yellow))
-    } else {
-        Span::styled("idle", Style::new().fg(Color::DarkGray))
-    };
-    Line::from(vec![
+fn status_line(busy: bool, model: &str, usage: &Usage) -> Line<'static> {
+    let mut spans = vec![
         Span::styled(
             " Lupo ",
             Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
         ),
         Span::raw(" "),
-        state,
-        Span::styled("  (ctrl+o: tool output)", Style::new().fg(Color::DarkGray)),
-    ])
+    ];
+    if !model.is_empty() {
+        spans.push(Span::styled(
+            model.to_string(),
+            Style::new().fg(Color::DarkGray),
+        ));
+        spans.push(Span::raw("  "));
+    }
+    spans.push(if busy {
+        Span::styled("working…", Style::new().fg(Color::Yellow))
+    } else {
+        Span::styled("idle", Style::new().fg(Color::DarkGray))
+    });
+    if usage.total_tokens > 0 {
+        spans.push(Span::raw("  "));
+        spans.push(Span::styled(
+            format!("↑{} ↓{}", usage.input, usage.output),
+            Style::new().fg(Color::DarkGray),
+        ));
+    }
+    Line::from(spans)
 }
 
 fn input_block(busy: bool) -> Block<'static> {
@@ -369,6 +524,37 @@ mod tests {
     }
 
     #[test]
+    fn history_recalls_previous_messages() {
+        let mut app = App::new();
+        type_text(&mut app, "first");
+        app.handle_input(key(Key::Enter));
+        type_text(&mut app, "second");
+        app.handle_input(key(Key::Enter));
+
+        app.handle_input(key(Key::Up));
+        assert_eq!(app.input.lines().join("\n"), "second");
+        app.handle_input(key(Key::Up));
+        assert_eq!(app.input.lines().join("\n"), "first");
+        app.handle_input(key(Key::Down));
+        assert_eq!(app.input.lines().join("\n"), "second");
+        app.handle_input(key(Key::Down));
+        assert!(app.input.is_empty());
+    }
+
+    #[test]
+    fn accumulates_usage() {
+        let mut app = App::new();
+        app.apply(AgentEvent::Usage(Usage {
+            input: 10,
+            output: 5,
+            total_tokens: 15,
+            ..Usage::default()
+        }));
+        assert_eq!(app.usage.input, 10);
+        assert_eq!(app.usage.total_tokens, 15);
+    }
+
+    #[test]
     fn done_clears_busy() {
         let mut app = App::new();
         app.apply(AgentEvent::TurnStart);
@@ -378,13 +564,28 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_o_toggles_tool_expansion() {
+    fn ctrl_o_toggles_all_tool_output() {
         let mut app = App::new();
-        assert!(!app.expand_tools);
+        app.apply(AgentEvent::ToolCallStarted {
+            id: "c1".into(),
+            name: "read".into(),
+            arguments: serde_json::json!({}),
+        });
+        assert!(matches!(
+            app.transcript()[0],
+            Entry::Tool {
+                expanded: false,
+                ..
+            }
+        ));
+
         app.handle_event(Event::Key(ratatui::crossterm::event::KeyEvent::new(
             KeyCode::Char('o'),
             KeyModifiers::CONTROL,
         )));
-        assert!(app.expand_tools);
+        assert!(matches!(
+            app.transcript()[0],
+            Entry::Tool { expanded: true, .. }
+        ));
     }
 }

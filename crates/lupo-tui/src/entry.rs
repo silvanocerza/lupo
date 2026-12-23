@@ -21,14 +21,15 @@ pub enum Entry {
         arguments: String,
         result: Option<String>,
         is_error: bool,
+        expanded: bool,
     },
     /// A harness notice (aborts, errors, status).
     Notice(String),
 }
 
 impl Entry {
-    /// Render this entry to lines. Tool results appear only when `expand_tools`.
-    pub fn lines(&self, expand_tools: bool) -> Vec<Line<'static>> {
+    /// Render this entry to lines. Tool results appear only when expanded.
+    pub fn lines(&self) -> Vec<Line<'static>> {
         match self {
             Entry::User(text) => vec![Line::from(vec![
                 Span::styled("› ", Style::new().fg(Color::Cyan)),
@@ -55,6 +56,7 @@ impl Entry {
                 arguments,
                 result,
                 is_error,
+                expanded,
                 ..
             } => {
                 let (mark, color) = match result {
@@ -68,7 +70,7 @@ impl Entry {
                     Span::raw(" "),
                     Span::styled(arguments.clone(), Style::new().fg(Color::DarkGray)),
                 ])];
-                if expand_tools && let Some(result) = result {
+                if *expanded && let Some(result) = result {
                     lines.extend(text_lines(result, Style::new().fg(color)).into_iter().map(
                         |line| {
                             let mut spans = vec![Span::raw("   ")];
@@ -97,26 +99,27 @@ fn text_lines(text: &str, style: Style) -> Vec<Line<'static>> {
 mod tests {
     use super::*;
 
-    fn tool(result: Option<String>, is_error: bool) -> Entry {
+    fn tool(result: Option<String>, expanded: bool) -> Entry {
         Entry::Tool {
             id: "1".into(),
             name: "read".into(),
             arguments: "{}".into(),
             result,
-            is_error,
+            is_error: false,
+            expanded,
         }
     }
 
     #[test]
     fn tool_lines_collapse_and_expand() {
-        assert_eq!(tool(None, false).lines(false).len(), 1);
-        assert_eq!(tool(Some("a\nb".into()), false).lines(false).len(), 1);
-        assert_eq!(tool(Some("a\nb".into()), false).lines(true).len(), 3);
+        assert_eq!(tool(None, false).lines().len(), 1);
+        assert_eq!(tool(Some("a\nb".into()), false).lines().len(), 1);
+        assert_eq!(tool(Some("a\nb".into()), true).lines().len(), 3);
     }
 
     #[test]
     fn user_entry_has_a_prefix() {
-        let lines = Entry::User("hi".into()).lines(false);
+        let lines = Entry::User("hi".into()).lines();
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0].spans[0].content, "› ");
     }
