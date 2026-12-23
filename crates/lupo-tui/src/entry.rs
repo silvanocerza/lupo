@@ -3,6 +3,8 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::markdown;
+
 /// One item in the conversation transcript.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Entry {
@@ -32,7 +34,7 @@ impl Entry {
                 Span::styled("› ", Style::new().fg(Color::Cyan)),
                 Span::styled(text.clone(), Style::new().fg(Color::Cyan)),
             ])],
-            Entry::Assistant(text) => text_lines(text, Style::new()),
+            Entry::Assistant(text) => markdown::render(text),
             Entry::Thinking(text) => text
                 .lines()
                 .map(|line| {

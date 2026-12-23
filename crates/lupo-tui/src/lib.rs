@@ -7,6 +7,7 @@
 
 mod app;
 mod entry;
+mod markdown;
 
 pub use app::App;
 pub use entry::Entry;
