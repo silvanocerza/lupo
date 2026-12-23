@@ -184,7 +184,7 @@ pub enum ManifestError {
 
 /// Plugin names are lowercase letters, digits, and hyphens, up to 64 chars,
 /// with no leading, trailing, or consecutive hyphens.
-fn valid_name(name: &str) -> bool {
+pub(crate) fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 64
         && name
