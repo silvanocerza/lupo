@@ -1,6 +1,8 @@
 //! The first-party filesystem tools.
 
 mod edit;
+mod find;
+mod grep;
 mod ls;
 mod read;
 mod write;
@@ -11,16 +13,20 @@ use std::sync::Arc;
 use crate::registry::ToolRegistry;
 
 pub use edit::EditTool;
+pub use find::FindTool;
+pub use grep::GrepTool;
 pub use ls::LsTool;
 pub use read::ReadTool;
 pub use write::WriteTool;
 
-/// Register the built-in filesystem tools.
+/// Register the built-in tools.
 pub fn register(registry: &mut ToolRegistry) {
     registry.register(Arc::new(ReadTool));
     registry.register(Arc::new(WriteTool));
     registry.register(Arc::new(EditTool));
     registry.register(Arc::new(LsTool));
+    registry.register(Arc::new(GrepTool));
+    registry.register(Arc::new(FindTool));
 }
 
 /// Resolve a tool path against the working directory.
@@ -31,6 +37,23 @@ pub(crate) fn resolve(cwd: &Path, path: &str) -> PathBuf {
     } else {
         cwd.join(path)
     }
+}
+
+/// A path relative to `cwd`, when it is inside it.
+pub(crate) fn relative(cwd: &Path, path: &Path) -> String {
+    path.strip_prefix(cwd)
+        .unwrap_or(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// Whether a file matches a glob, by file name or by relative path.
+pub(crate) fn matches_filter(pattern: &glob::Pattern, cwd: &Path, path: &Path) -> bool {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("");
+    pattern.matches(name) || pattern.matches_path(Path::new(&relative(cwd, path)))
 }
 
 #[cfg(test)]
@@ -159,5 +182,76 @@ mod tests {
             .execute("read", &json!({ "path": "nope.txt" }), &context(&dir))
             .await;
         assert!(read.is_error);
+    }
+
+    #[tokio::test]
+    async fn grep_finds_matches_case_insensitively() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "hello\nworld\n").unwrap();
+        std::fs::write(dir.path().join("b.txt"), "HELLO again\n").unwrap();
+
+        let result = registry
+            .execute(
+                "grep",
+                &json!({ "pattern": "hello", "ignore_case": true }),
+                &context(&dir),
+            )
+            .await;
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("a.txt:1: hello"), "got: {text}");
+        assert!(text.contains("b.txt:1: HELLO again"), "got: {text}");
+    }
+
+    #[tokio::test]
+    async fn grep_respects_the_glob_filter() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.rs"), "hit\n").unwrap();
+        std::fs::write(dir.path().join("a.md"), "hit\n").unwrap();
+
+        let result = registry
+            .execute(
+                "grep",
+                &json!({ "pattern": "hit", "glob": "*.rs" }),
+                &context(&dir),
+            )
+            .await;
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("a.rs"));
+        assert!(!text.contains("a.md"));
+    }
+
+    #[tokio::test]
+    async fn grep_reports_no_matches_and_bad_patterns() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.txt"), "content\n").unwrap();
+
+        let none = registry
+            .execute("grep", &json!({ "pattern": "zzz" }), &context(&dir))
+            .await;
+        assert_eq!(none.content[0].as_text(), Some("no matches"));
+
+        let bad = registry
+            .execute("grep", &json!({ "pattern": "(" }), &context(&dir))
+            .await;
+        assert!(bad.is_error);
+    }
+
+    #[tokio::test]
+    async fn find_matches_glob_patterns() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("src")).unwrap();
+        std::fs::write(dir.path().join("src/a.rs"), "").unwrap();
+        std::fs::write(dir.path().join("src/b.md"), "").unwrap();
+
+        let result = registry
+            .execute("find", &json!({ "pattern": "**/*.rs" }), &context(&dir))
+            .await;
+        let text = result.content[0].as_text().unwrap();
+        assert!(text.contains("src/a.rs"), "got: {text}");
+        assert!(!text.contains("b.md"));
     }
 }

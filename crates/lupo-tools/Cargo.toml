@@ -8,6 +8,8 @@ description = "First-party tool plugins for Lupo."
 [dependencies]
 lupo-core = { path = "../lupo-core" }
 async-trait = { workspace = true }
+glob = { workspace = true }
+regex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
