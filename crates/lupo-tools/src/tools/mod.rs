@@ -1,5 +1,6 @@
 //! The first-party filesystem tools.
 
+mod bash;
 mod edit;
 mod find;
 mod grep;
@@ -12,6 +13,7 @@ use std::sync::Arc;
 
 use crate::registry::ToolRegistry;
 
+pub use bash::BashTool;
 pub use edit::EditTool;
 pub use find::FindTool;
 pub use grep::GrepTool;
@@ -27,6 +29,7 @@ pub fn register(registry: &mut ToolRegistry) {
     registry.register(Arc::new(LsTool));
     registry.register(Arc::new(GrepTool));
     registry.register(Arc::new(FindTool));
+    registry.register(Arc::new(BashTool));
 }
 
 /// Resolve a tool path against the working directory.
@@ -237,6 +240,46 @@ mod tests {
             .execute("grep", &json!({ "pattern": "(" }), &context(&dir))
             .await;
         assert!(bad.is_error);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_runs_a_command() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        let result = registry
+            .execute("bash", &json!({ "command": "echo hello" }), &context(&dir))
+            .await;
+        assert!(!result.is_error, "{result:?}");
+        assert!(result.content[0].as_text().unwrap().contains("hello"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_reports_failure_exit_codes() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        let result = registry
+            .execute("bash", &json!({ "command": "exit 3" }), &context(&dir))
+            .await;
+        assert!(result.is_error);
+        assert!(result.content[0].as_text().unwrap().contains("exit code 3"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn bash_times_out() {
+        let registry = registry();
+        let dir = tempfile::tempdir().unwrap();
+        let result = registry
+            .execute(
+                "bash",
+                &json!({ "command": "sleep 5", "timeout_secs": 1 }),
+                &context(&dir),
+            )
+            .await;
+        assert!(result.is_error);
+        assert!(result.content[0].as_text().unwrap().contains("timed out"));
     }
 
     #[tokio::test]
