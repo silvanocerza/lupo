@@ -1,10 +1,7 @@
 //! Transcript entries and their rendering.
 
-use ratatui::buffer::Buffer;
-use ratatui::layout::Rect;
-use ratatui::style::{Color, Style};
-use ratatui::text::Text;
-use ratatui::widgets::Widget;
+use ratatui::style::{Color, Modifier, Style};
+use ratatui::text::{Line, Span};
 
 /// One item in the conversation transcript.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,17 +25,29 @@ pub enum Entry {
 }
 
 impl Entry {
-    /// The number of terminal rows this entry needs, including one blank row.
-    pub fn height(&self) -> u16 {
-        self.body().lines().count().max(1) as u16 + 1
-    }
-
-    fn body(&self) -> String {
+    /// Render this entry to lines. Tool results appear only when `expand_tools`.
+    pub fn lines(&self, expand_tools: bool) -> Vec<Line<'static>> {
         match self {
-            Entry::User(text) => format!("> {text}"),
-            Entry::Assistant(text) => text.clone(),
-            Entry::Thinking(text) => format!("(thinking) {text}"),
-            Entry::Notice(text) => format!("· {text}"),
+            Entry::User(text) => vec![Line::from(vec![
+                Span::styled("› ", Style::new().fg(Color::Cyan)),
+                Span::styled(text.clone(), Style::new().fg(Color::Cyan)),
+            ])],
+            Entry::Assistant(text) => text_lines(text, Style::new()),
+            Entry::Thinking(text) => text
+                .lines()
+                .map(|line| {
+                    Line::from(Span::styled(
+                        format!("✻ {line}"),
+                        Style::new()
+                            .fg(Color::DarkGray)
+                            .add_modifier(Modifier::ITALIC),
+                    ))
+                })
+                .collect(),
+            Entry::Notice(text) => vec![Line::from(Span::styled(
+                format!("· {text}"),
+                Style::new().fg(Color::DarkGray),
+            ))],
             Entry::Tool {
                 name,
                 arguments,
@@ -46,71 +55,67 @@ impl Entry {
                 is_error,
                 ..
             } => {
-                let mut body = format!("⚙ {name} {arguments}");
-                match result {
-                    Some(result) => {
-                        let mark = if *is_error { "✗" } else { "✓" };
-                        body.push_str(&format!("\n  {mark} {result}"));
-                    }
-                    None => body.push_str("\n  …"),
+                let (mark, color) = match result {
+                    None => ("…", Color::Yellow),
+                    Some(_) if *is_error => ("✗", Color::Red),
+                    Some(_) => ("✓", Color::Green),
+                };
+                let mut lines = vec![Line::from(vec![
+                    Span::styled(format!("{mark} "), Style::new().fg(color)),
+                    Span::styled(name.clone(), Style::new().add_modifier(Modifier::BOLD)),
+                    Span::raw(" "),
+                    Span::styled(arguments.clone(), Style::new().fg(Color::DarkGray)),
+                ])];
+                if expand_tools && let Some(result) = result {
+                    lines.extend(text_lines(result, Style::new().fg(color)).into_iter().map(
+                        |line| {
+                            let mut spans = vec![Span::raw("   ")];
+                            spans.extend(line.spans);
+                            Line::from(spans)
+                        },
+                    ));
                 }
-                body
+                lines
             }
         }
     }
-
-    fn style(&self) -> Style {
-        let color = match self {
-            Entry::User(_) => Color::Cyan,
-            Entry::Assistant(_) => Color::Reset,
-            Entry::Thinking(_) => Color::DarkGray,
-            Entry::Notice(_) => Color::DarkGray,
-            Entry::Tool { is_error, .. } => {
-                if *is_error {
-                    Color::Red
-                } else {
-                    Color::Yellow
-                }
-            }
-        };
-        Style::new().fg(color)
-    }
 }
 
-impl Widget for &Entry {
-    fn render(self, area: Rect, buf: &mut Buffer) {
-        Text::raw(self.body()).style(self.style()).render(area, buf);
+/// Split text into lines with a base style, using one empty line for empty text.
+fn text_lines(text: &str, style: Style) -> Vec<Line<'static>> {
+    if text.is_empty() {
+        return vec![Line::default()];
     }
+    text.lines()
+        .map(|line| Line::from(Span::styled(line.to_string(), style)))
+        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn height_counts_lines_plus_spacing() {
-        assert_eq!(Entry::Assistant("one line".into()).height(), 2);
-        assert_eq!(Entry::Assistant("a\nb".into()).height(), 3);
+    fn tool(result: Option<String>, is_error: bool) -> Entry {
+        Entry::Tool {
+            id: "1".into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+            result,
+            is_error,
+        }
     }
 
     #[test]
-    fn tool_body_shows_result_when_present() {
-        let pending = Entry::Tool {
-            id: "1".into(),
-            name: "read".into(),
-            arguments: "{}".into(),
-            result: None,
-            is_error: false,
-        };
-        assert!(pending.body().contains('…'));
+    fn tool_lines_collapse_and_expand() {
+        assert_eq!(tool(None, false).lines(false).len(), 1);
+        assert_eq!(tool(Some("a\nb".into()), false).lines(false).len(), 1);
+        assert_eq!(tool(Some("a\nb".into()), false).lines(true).len(), 3);
+    }
 
-        let done = Entry::Tool {
-            id: "1".into(),
-            name: "read".into(),
-            arguments: "{}".into(),
-            result: Some("contents".into()),
-            is_error: false,
-        };
-        assert!(done.body().contains("✓ contents"));
+    #[test]
+    fn user_entry_has_a_prefix() {
+        let lines = Entry::User("hi".into()).lines(false);
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].spans[0].content, "› ");
     }
 }
