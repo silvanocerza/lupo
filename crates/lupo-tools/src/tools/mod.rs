@@ -21,15 +21,24 @@ pub use ls::LsTool;
 pub use read::ReadTool;
 pub use write::WriteTool;
 
+/// The built-in tools.
+pub fn builtin_tools() -> Vec<Arc<dyn crate::tool::Tool>> {
+    vec![
+        Arc::new(ReadTool),
+        Arc::new(WriteTool),
+        Arc::new(EditTool),
+        Arc::new(LsTool),
+        Arc::new(GrepTool),
+        Arc::new(FindTool),
+        Arc::new(BashTool),
+    ]
+}
+
 /// Register the built-in tools.
 pub fn register(registry: &mut ToolRegistry) {
-    registry.register(Arc::new(ReadTool));
-    registry.register(Arc::new(WriteTool));
-    registry.register(Arc::new(EditTool));
-    registry.register(Arc::new(LsTool));
-    registry.register(Arc::new(GrepTool));
-    registry.register(Arc::new(FindTool));
-    registry.register(Arc::new(BashTool));
+    for tool in builtin_tools() {
+        registry.register(tool);
+    }
 }
 
 /// Resolve a tool path against the working directory.

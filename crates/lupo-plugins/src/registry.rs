@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lupo_ai::Provider;
+use lupo_tools::Tool;
 
 use crate::bus::{EventBus, EventHandler};
 use crate::manifest::valid_name;
@@ -15,6 +16,7 @@ struct Entry {
     builtin: bool,
     handlers: Vec<Arc<dyn EventHandler>>,
     providers: Vec<Arc<dyn Provider>>,
+    tools: Vec<Arc<dyn Tool>>,
 }
 
 impl Entry {
@@ -75,12 +77,13 @@ impl PluginRegistry {
                 name: qualified.clone(),
                 message: err.to_string(),
             })?;
-        let (handlers, providers) = api.into_parts();
+        let (handlers, providers, tools) = api.into_parts();
         self.entries.push(Entry {
             name,
             builtin,
             handlers,
             providers,
+            tools,
         });
         Ok(())
     }
@@ -119,6 +122,11 @@ impl PluginRegistry {
     pub fn providers(&self) -> impl Iterator<Item = &Arc<dyn Provider>> {
         self.enabled_entries()
             .flat_map(|entry| entry.providers.iter())
+    }
+
+    /// Tools from enabled plugins, in load order.
+    pub fn tools(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
+        self.enabled_entries().flat_map(|entry| entry.tools.iter())
     }
 
     /// Build an event bus subscribed with every enabled plugin's handlers.

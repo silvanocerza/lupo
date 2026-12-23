@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use lupo_ai::Provider;
+use lupo_tools::Tool;
 
 use crate::bus::EventHandler;
 
@@ -18,6 +19,9 @@ pub(crate) type EventHandlers = Vec<Arc<dyn EventHandler>>;
 
 /// Providers contributed by a plugin.
 pub(crate) type Providers = Vec<Arc<dyn Provider>>;
+
+/// Tools contributed by a plugin.
+pub(crate) type Tools = Vec<Arc<dyn Tool>>;
 
 /// A plugin loaded in-process.
 #[async_trait::async_trait]
@@ -35,6 +39,7 @@ pub struct PluginApi {
     name: String,
     handlers: EventHandlers,
     providers: Providers,
+    tools: Tools,
 }
 
 impl PluginApi {
@@ -60,8 +65,13 @@ impl PluginApi {
         self.providers.push(provider);
     }
 
-    pub(crate) fn into_parts(self) -> (EventHandlers, Providers) {
-        (self.handlers, self.providers)
+    /// Contribute a tool.
+    pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
+        self.tools.push(tool);
+    }
+
+    pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Tools) {
+        (self.handlers, self.providers, self.tools)
     }
 }
 

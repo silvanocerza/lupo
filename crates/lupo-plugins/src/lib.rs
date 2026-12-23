@@ -31,7 +31,7 @@ pub use frontmatter::{Frontmatter, FrontmatterError};
 pub use hooks::{HookError, HooksPlugin};
 pub use jsonrpc::{Message, Notification, Request, Response, RpcError, decode, encode};
 pub use manifest::{CommandSpec, MANIFEST_FILE, Manifest, ManifestError, Resources};
-pub use plugin::{Plugin, PluginApi, PluginError};
+pub use plugin::{Plugin, PluginApi, PluginError, PluginResult};
 pub use registry::PluginRegistry;
 pub use remote::{RemoteError, RemoteEventHandler, RemoteInfo, RemotePlugin};
 pub use rpc::{Connection, Incoming};

@@ -1,11 +1,13 @@
+mod builtins;
 mod logging;
 
 use std::sync::Arc;
 
 use color_eyre::eyre::{Result, eyre};
-use lupo_agent::{Agent, AgentEvent, NoTools};
+use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{Discovery, HooksPlugin, PluginRegistry, RemotePlugin, TrustStore};
+use lupo_tools::ToolRegistry;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 #[tokio::main]
@@ -40,6 +42,12 @@ async fn main() -> Result<()> {
     for provider in plugins.providers() {
         providers.register(provider.clone());
     }
+
+    let mut tools = ToolRegistry::new();
+    for tool in plugins.tools() {
+        tools.register(tool.clone());
+    }
+    let definitions = tools.definitions();
     let bus = Arc::new(plugins.build_bus());
 
     let (provider_name, model_id) = settings
@@ -67,7 +75,22 @@ async fn main() -> Result<()> {
         max_tokens: 16_384,
         reasoning: false,
     };
-    let agent = Agent::new(model, provider, Arc::new(NoTools)).with_events(bus);
+
+    let cwd = project_root.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
+    let executor = Arc::new(builtins::RegistryExecutor {
+        registry: Arc::new(tools),
+        cwd: cwd.clone(),
+    });
+    let mut agent = Agent::new(model, provider, executor)
+        .with_events(bus)
+        .with_tools(definitions)
+        .with_cwd(cwd);
+    if let Some(system) = &settings.system_prompt {
+        agent = agent.with_system(system.clone());
+    }
+    if let Some(append) = &settings.append_system_prompt {
+        agent = agent.with_append_system(append.clone());
+    }
 
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -85,9 +108,14 @@ async fn load_plugins(
 ) -> PluginRegistry {
     let mut plugins = PluginRegistry::new();
 
-    let hooks = HooksPlugin::new(settings.hooks.clone());
-    if let Err(err) = plugins.register(Arc::new(hooks), true).await {
-        tracing::warn!(error = %err, "failed to register builtin:hooks");
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 2] = [
+        ("tools", Arc::new(builtins::ToolsPlugin)),
+        ("hooks", Arc::new(HooksPlugin::new(settings.hooks.clone()))),
+    ];
+    for (name, plugin) in builtins {
+        if let Err(err) = plugins.register(plugin, true).await {
+            tracing::warn!(plugin = %name, error = %err, "failed to register builtin plugin");
+        }
     }
 
     let discovery = Discovery::new(paths, project_root, settings, project_trusted);

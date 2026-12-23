@@ -20,6 +20,10 @@ pub struct Settings {
     pub model: Option<String>,
     /// Default thinking/reasoning level.
     pub thinking_level: Option<String>,
+    /// Replaces the base system-prompt instructions when set.
+    pub system_prompt: Option<String>,
+    /// Appended to the system prompt when set.
+    pub append_system_prompt: Option<String>,
     /// Default tool selection (allowlist or `+name`/`-name` deltas).
     pub tools: Vec<String>,
     /// Plugin configuration.
