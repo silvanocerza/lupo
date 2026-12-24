@@ -4,9 +4,12 @@ A Rust coding-agent harness — a ground-up port of [Pi](https://pi.dev) with
 Lupo's own internals, and a first-class plugin system for skills, MCP servers,
 hooks, tools, commands, agents, providers, and themes.
 
-> **Status: early.** The project is being built in phases. Right now it is a
-> Cargo workspace with crate skeletons and the original single-screen ratatui
-> chat shell.
+> **Status: Phases 0–4 are done.** Lupo is a working single-session coding agent:
+> it talks to an OpenAI-compatible provider, runs tools, loads plugins and hooks,
+> and persists sessions to SQLite (with a Pi session importer). Phase 5
+> (Claude-shaped defaults as plugins) and Phase 6 (interfaces and distribution)
+> are not started. Note: **tools currently run without permission checks.**
+> See [docs/roadmap.md](docs/roadmap.md).
 
 ## Goals
 
@@ -25,7 +28,8 @@ Requires a recent stable Rust toolchain (edition 2024).
 
 ```sh
 cargo build --workspace
-cargo run -p lupo-cli        # the `lupo` binary
+cargo run -p lupo-cli             # the interactive TUI
+cargo run -p lupo-cli -- --help   # usage
 ```
 
 Quality gates:
@@ -36,37 +40,84 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
+## Configuration
+
+Lupo reads `settings.toml` from its config directory (`$XDG_CONFIG_HOME/lupo`,
+else the OS standard), with a project override at `.lupo/settings.toml`. A
+provider and a `model` are required to talk to a model.
+
+```toml
+model = "openrouter/openai/gpt-4o-mini"
+
+[providers.openrouter]
+base_url = "https://openrouter.ai/api/v1"
+api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
+
+# Optional: pin the base instructions or append to the system prompt.
+# system_prompt = "..."
+# append_system_prompt = "..."
+
+# Optional: external hooks on lifecycle events.
+# [[hooks]]
+# event = "beforeToolCall"
+# matcher = "bash"
+# command = ["/path/to/guard.sh"]
+```
+
+`model` is `provider/model`; the provider name is the part before the first
+slash.
+
+## Usage
+
+```sh
+lupo                          # new session in the current directory
+lupo --continue               # resume the most recent session for this directory
+lupo --resume <id>            # resume a session by id
+lupo --sessions               # list stored sessions
+lupo --import-pi <path>       # import a Pi .jsonl file (or a directory of them)
+lupo --import-pi ~/.pi/agent/sessions
+```
+
+`lupo --help` lists everything. The TUI supports scrolling (PageUp/PageDown, mouse
+wheel), collapsible tool output (click a tool line, or Ctrl+O), and input history
+(Up/Down). See [docs/tui.md](docs/tui.md).
+
 ## Workspace
 
-```
-crates/
-  lupo-core/                # message/content/usage/session types, IDs, errors, config
-  lupo-ai/                  # providers, streaming, model registry, auth
-  lupo-agent/               # agent loop, context assembly, compaction, tool dispatch
-  lupo-tools/               # first-party tool plugins
-  lupo-plugins/             # plugin runtime: manifest, discovery, registry, event bus
-  lupo-store/               # sqlx SQLite session store + Pi importer
-  lupo-tui/                 # ratatui UI
-  lupo-cli/                 # the `lupo` binary
-```
+| Crate | Responsibility |
+|---|---|
+| `lupo-core` | message/content/usage/model/tool types, settings, OS/XDG paths |
+| `lupo-ai` | `Provider` trait, streaming, OpenAI-compatible provider, registry, credentials |
+| `lupo-agent` | agent turn loop, tool dispatch, event dispatch, system-prompt assembly |
+| `lupo-tools` | tool abstraction, registry, JSON-Schema validation, built-in tools |
+| `lupo-plugins` | manifest, discovery, trust, event bus, registry, resources, JSON-RPC host, hooks |
+| `lupo-store` | SQLite session store, context building, Pi importer |
+| `lupo-tui` | ratatui UI: transcript, input, Markdown, caching |
+| `lupo-cli` | the `lupo` binary |
+
+## Documentation
+
+Full documentation lives in [docs/](docs/README.md):
+
+- [architecture.md](docs/architecture.md)
+- [decisions.md](docs/decisions.md) — every decision and its rationale
+- [plugin-system.md](docs/plugin-system.md)
+- [sessions.md](docs/sessions.md)
+- [tools.md](docs/tools.md)
+- [tui.md](docs/tui.md)
+- [roadmap.md](docs/roadmap.md)
 
 ## Roadmap
 
-- **Phase 0 — Scaffolding.** Workspace, CI, error strategy, XDG-aware paths,
-  `settings.toml` load/merge.
-- **Phase 1 — Core types + provider + agent loop.** Messages/content/usage,
-  OpenAI-compatible streaming provider, turn loop, streamed TUI output.
-- **Phase 2 — Plugin runtime.** Manifest + discovery, `Plugin` trait + registry,
-  in-process + stdio JSON-RPC hosts, typed event bus, resource loaders,
-  enable/disable, `builtin:hooks`.
-- **Phase 3 — Tools.** Tool trait/registry/exposure, `builtin:tools`,
-  collapsible tool-call rendering, permission-gate events.
-- **Phase 4 — Sessions.** sqlx/SQLite schema + migrations, tree ops, context
-  building, compaction, Pi importer.
-- **Phase 5 — Claude-shaped defaults.** todo, subagents, plan mode, permissions,
-  memory, commands, skills, mcp, web, and `builtin:claude-compat`.
-- **Phase 6 — Interfaces + distribution.** print/JSON/RPC modes, library API,
-  packages/marketplace, themes.
+- **Phases 0–4 — done.** Scaffolding, core types + provider + agent loop,
+  plugin runtime, tools, sessions.
+- **Phase 5 — Claude-shaped defaults (as plugins).** Permissions, memory,
+  commands, skills, todo, subagents, plan mode, MCP, web, and Claude
+  compatibility — each a disableable plugin.
+- **Phase 6 — Interfaces and distribution.** Print/JSON/RPC modes, library API,
+  themes, packages/marketplace.
+
+See [docs/roadmap.md](docs/roadmap.md) for the detailed, current breakdown.
 
 ## License
 

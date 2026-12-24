@@ -30,26 +30,43 @@ cargo build --workspace
 cargo test --workspace
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
-cargo run -p lupo-cli        # the `lupo` binary (currently the TUI shell)
+cargo run -p lupo-cli -- --help   # usage: --continue, --resume <id>,
+                                  #   --sessions, --import-pi
+cargo run -p lupo-cli             # the interactive TUI
 ```
 
 CI (`.github/workflows/ci.yml`) runs fmt, clippy, and test on `ubuntu-latest`
 using only official GitHub actions and the preinstalled Rust.
+
+## Documentation
+
+Read [docs/](docs/README.md) before making non-trivial changes:
+
+- [docs/architecture.md](docs/architecture.md) — crate map, data flow, layering
+- [docs/decisions.md](docs/decisions.md) — every decision and its rationale
+- [docs/plugin-system.md](docs/plugin-system.md) — manifest, events, hosts, hooks
+- [docs/sessions.md](docs/sessions.md) — schema, context building, importer
+- [docs/tools.md](docs/tools.md) — tool abstraction and built-in tools
+- [docs/tui.md](docs/tui.md) — layout, keys, rendering, caching
+- [docs/roadmap.md](docs/roadmap.md) — what is done and what remains
+
+When you make a decision that changes the design, record it in
+`docs/decisions.md`. Keep `docs/roadmap.md` current as phases progress.
 
 ## Layout
 
 ```
 Cargo.toml                  # virtual workspace
 crates/
-  lupo-core/                # message/content/usage/session types, IDs, errors, config model
-  lupo-ai/                  # providers, streaming, model registry, auth
-  lupo-agent/               # agent loop, context assembly, compaction, tool dispatch
-  lupo-tools/               # first-party tool plugins
-  lupo-plugins/             # plugin runtime: manifest, discovery, registry, event bus,
-                            #   in-process host + stdio JSON-RPC host
-  lupo-store/               # sqlx SQLite session store + migrations + Pi importer
-  lupo-tui/                 # ratatui UI: transcript, editor, dialogs, rendering
-  lupo-cli/                 # binary entry (`lupo`)
+  lupo-core/                # message/content/usage/model/tool types, settings, OS/XDG paths
+  lupo-ai/                  # Provider trait, streaming, OpenAI-compatible provider, registry
+  lupo-agent/               # agent turn loop, tool dispatch, event dispatch, system prompt
+  lupo-tools/               # Tool trait, registry, JSON-Schema validation, built-in tools
+  lupo-plugins/             # manifest, discovery, trust, event bus, registry, resources,
+                            #   stdio JSON-RPC host, hooks
+  lupo-store/               # sqlx SQLite session store, context building, Pi importer
+  lupo-tui/                 # ratatui UI: transcript, input, Markdown, rendering + caching
+  lupo-cli/                 # binary entry (`lupo`): wiring, CLI flags, plugin loading
 ```
 
 ## Architecture decisions
@@ -70,13 +87,21 @@ crates/
   `reqwest` + SSE provider.
 - **Sessions:** SQLite via **`sqlx`**, fully normalized schema, plus a Pi JSONL
   importer.
-- **Paths:** Lupo's own. Respect `XDG_*` env vars when present, else fall back to
-  `~/.config`, `~/.local/share`, `~/.cache`, `~/.local/state`. Project-local
-  config lives in `.lupo/`. Config file: `settings.toml`; plugin manifest:
-  `lupo-plugin.toml`.
+- **Paths:** Lupo's own. Respect `XDG_*` env vars when present, else the OS
+  standard (macOS `~/Library`, Windows `%APPDATA%`/`%LOCALAPPDATA%`, Unix
+  `~/.config` and friends). Project-local config lives in `.lupo/`. Config file:
+  `settings.toml`; plugin manifest: `lupo-plugin.toml`.
+- **Layering:** dependency flow points downward; the one exception is that
+  `lupo-agent` depends on `lupo-plugins` for the event bus (see
+  [docs/decisions.md](docs/decisions.md#id-3-agent-depends-on-lupo-plugins)).
 - **Permissions:** Claude-Code-like allow/ask/deny rules and modes, but shipped
   as an **optional plugin**.
 
 ## Status
 
-Early scaffolding. Most crates are placeholders; see the roadmap in `README.md`.
+Phases 0–4 are implemented: workspace, core types, an OpenAI-compatible
+streaming provider, the agent loop, tools, the plugin runtime, the TUI, and
+SQLite-backed sessions with a Pi importer. Phase 5 (Claude-shaped defaults as
+plugins) and Phase 6 (interfaces and distribution) are not started. **Tools
+currently run without permission checks** — adding `builtin:permissions` is the
+next priority. See [docs/roadmap.md](docs/roadmap.md).

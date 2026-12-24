@@ -1,0 +1,72 @@
+# Roadmap
+
+Phase status for the port. **Done** = implemented and committed; **Partial** =
+some of it exists; **Not started**.
+
+## Phase 0 — Scaffolding — Done
+
+Workspace with crate skeletons, CI (fmt/clippy/test, official actions only),
+error strategy, OS/XDG-aware paths, `settings.toml` load/merge, rolling file
+logging, README/AGENTS/license (AGPL-3.0-or-later).
+
+## Phase 1 — Core types, provider, agent loop — Done
+
+`lupo-core` message/content/usage/model/tool types; `lupo-ai` `Provider` trait +
+OpenAI-compatible streaming provider + provider registry/credentials; `lupo-agent`
+turn loop with steering/follow-up and cancellation; streamed output in the TUI;
+system-prompt assembly.
+
+## Phase 2 — Plugin runtime — Done
+
+Manifest, event bus (typed + custom), `Plugin` trait + registry, discovery +
+trust, resource loaders (skills/commands/agents), stdio JSON-RPC host,
+`builtin:hooks`. See [plugin-system.md](plugin-system.md).
+
+## Phase 3 — Tools — Done
+
+Tool trait/registry/exposure, JSON-Schema validation, `builtin:tools`
+(read/write/edit/ls/grep/find/bash), tool cancellation, wiring into CLI, and TUI
+rendering (Markdown, collapsible tool blocks). See [tools.md](tools.md).
+
+## Phase 4 — Sessions — Done
+
+SQLite schema + migrations, session/entry model + tree ops, compaction-aware
+context building, Pi importer, CLI persistence + resume/continue, TUI history
+restore. See [sessions.md](sessions.md).
+
+## Phase 5 — Claude-shaped defaults (as plugins) — Not started
+
+Each is a disableable plugin. Ordered as I would build them:
+
+| Step | Plugin | Notes |
+|---|---|---|
+| 5.1 | `builtin:permissions` | allow/ask/deny rules + modes; gates `beforeToolCall`. **Highest priority — tools run unconditionally today.** |
+| 5.2 | `builtin:memory` | `AGENTS.md`/`CLAUDE.md` context files into the system prompt |
+| 5.3 | `builtin:commands` | wire the resource loaders; slash commands + prompt templates |
+| 5.4 | `builtin:skills` | wire skills into the system prompt; `/skill:name` |
+| 5.5 | `builtin:todo` | task-list tool + rendering |
+| 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions |
+| 5.7 | `builtin:plan` | plan mode + `ExitPlanMode` |
+| 5.8 | `builtin:mcp` | MCP stdio + HTTP servers; tool exposure (`direct`/`deferred`/`codemode`/`hidden`) |
+| 5.9 | `builtin:web` | WebFetch / WebSearch |
+| 5.10 | `builtin:claude-compat` | load Claude `.claude/settings.json` hooks, skills, commands, agents, `.mcp.json`, `CLAUDE.md` |
+| 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |
+
+## Phase 6 — Interfaces and distribution — Not started
+
+- Print mode and JSON mode.
+- RPC mode (JSONL over stdio) and a library API.
+- Themes (resource loader + `PluginApi`/settings).
+- Packages / marketplace (install from a source, reconcile, enable/disable).
+
+## Cross-cutting / parked
+
+- **UI extensibility**: `lupo-ui` renderer traits + `PluginApi::register_*`
+  (in-process only). See [tui.md](tui.md#ui-extensibility).
+- **Layering**: consider moving the event bus out of `lupo-plugins` so
+  `lupo-agent` need not depend on it ([decisions.md](decisions.md#id-3-agent-depends-on-lupo-plugins)).
+- **Structured tool details** (diffs, nested calls), enabling diff rendering.
+- **Interactive project-trust prompt** (project plugins currently only load when
+  already trusted).
+- **Native manifests** (compiled-in plugins referenced by `lupo-plugin.toml`).
+- **Interactive trust / argument completion / command completion** in the TUI.

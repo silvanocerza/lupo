@@ -1,0 +1,172 @@
+# Decision register
+
+Every significant choice made while building Lupo, with the reasoning, so the
+direction is easy to revisit. **Status** is one of: *implemented*, *decided*
+(agreed but not built yet), or *deferred* (explicitly postponed).
+
+## Product decisions
+
+These were settled up front.
+
+### D1 — Scope: Pi-compatible where cheap, own internals
+No long-term-support or 1:1 parity promise. Reuse where it is cheap (Agent
+Skills spec, MCP config shape, a Pi session importer); everything else is
+Lupo's own. **Status:** implemented (the importer and Agent Skills loader exist).
+
+### D2 — Cargo workspace
+A virtual workspace with one crate per concern (see
+[architecture.md](architecture.md#crates)). **Status:** implemented.
+
+### D3 — Async runtime: tokio
+**Status:** implemented.
+
+### D4 — Lupo-native manifest and discovery
+`lupo-plugin.toml`, discovered from Lupo's own directories. No Pi/Claude *config*
+compatibility. **Status:** implemented.
+
+### D5 — Dual plugin execution; no JS engine
+Plugins are either **compiled-in Rust** (bundled into a custom binary) or
+**out-of-process over JSON-RPC on stdio**. Pi/Claude TypeScript extensions are
+not run. **Status:** implemented (manifest, in-process registry, JSON-RPC host).
+
+### D6 — One event bus: typed lifecycle + external hooks
+In-process typed events are primary; external command/HTTP hooks are the
+`builtin:hooks` plugin on the same bus. All lifecycle events are covered.
+**Status:** implemented (bus, events, hooks).
+
+### D6a — Out-of-process transport: JSON-RPC 2.0 over stdio
+Newline-delimited JSON. **Status:** implemented.
+
+### D7 — Providers are plugins; OpenAI-compatible default
+The default provider speaks OpenAI-compatible `/chat/completions` over
+`reqwest` + SSE. Richer providers will come from plugins. **Status:**
+implemented (`OpenAiProvider`, provider registry, credentials).
+
+### D8 — Sessions: SQLite (sqlx), fully normalized
+One row per entry kind, plus a `usage` table. A Pi JSONL importer ships with it.
+**Status:** implemented (schema, CRUD/tree ops, context, importer).
+
+### D9 — Interfaces: ratatui TUI first
+Messages and tool I/O are printed by default; blocks are collapsible.
+**Status:** part implemented — the TUI prints messages and tool I/O and
+collapses tool blocks; "configurable what to show" is deferred.
+
+### D9a — Collapse interaction: mouse click + keyboard
+**Status:** part implemented — tool blocks toggle by **click** and Ctrl+O
+bulk-toggles; per-entry mouse behavior for non-tool entries is deferred.
+
+### D10 — v1 built-ins, all as disableable plugins
+tools, todo, subagents, permissions, plan mode, memory, commands, skills, hooks,
+mcp, web, claude-compat. **Status:** only `builtin:tools` and `builtin:hooks`
+exist so far; the rest are Phase 5.
+
+### D11 — Permissions: Claude-like, as an optional plugin
+allow/ask/deny rules plus modes (default, accept-edits, plan, bypass), shipped
+as `builtin:permissions`. Core provides the *gate* (the `beforeToolCall` event);
+the policy ships as a plugin. **Status:** decided — the gate exists, the plugin
+does not.
+
+### D12 — Lupo's own naming and paths
+Respect `XDG_*` when set, else OS standard (macOS `~/Library`, Windows
+`%APPDATA%`/`%LOCALAPPDATA%`, Unix `~/.config` etc.). Config `settings.toml`;
+manifest `lupo-plugin.toml`; project config `.lupo/`. **Status:** implemented.
+
+## Implementation decisions
+
+Made while building; recorded so they can be revisited.
+
+### ID-1: Compaction: core decides *when*, a plugin decides *how*
+Core owns the threshold/overflow triggers; a plugin-provided `Compactor`
+(strategy) owns the summary. The default ships as `builtin:compaction` and can
+be replaced or disabled. The `beforeCompact`/`afterCompact` events are for
+observation either way. **Rationale:** one plugin model for everything
+user-facing while keeping the loop's coupling thin. **Status:** decided — not
+implemented (there is no `Compactor` trait yet; nothing compacts automatically).
+
+### ID-2: Events: closed typed set + namespaced custom events
+Core lifecycle events are a closed `enum` (type safety, stable wire format).
+Plugins emit custom events `Event::Custom { name, payload }` on the same bus.
+Names are **enforced** as `<namespace>:<event>` (namespace follows the plugin
+naming rules). **Status:** implemented.
+
+### ID-3: Agent depends on `lupo-plugins`
+The agent dispatches lifecycle events, so it depends on the bus types. **Note:**
+this couples the core loop to the plugin runtime. The clean alternative is to
+move events/bus into a lower crate (or `lupo-core`). **Status:** implemented,
+flagged as revisitable.
+
+### ID-4: Event composition is mutation-based
+Handlers receive `&mut Event` and return a `Decision` (`Continue`/`Block`/
+`Cancel`). Transforms compose by mutation; last-write-wins gives last-override
+semantics. **Rationale:** one uniform model instead of per-event return types.
+**Status:** implemented.
+
+### ID-5: Fail closed for gating plugins and hooks
+A remote plugin or external hook that errors, times out, or exits non-zero
+returns `Decision::Block`. Calls are bounded by a 30s timeout; a dropped
+connection fails in-flight calls immediately. **Rationale:** a gate that cannot
+answer must not silently allow. **Status:** implemented. Consequence: a dead
+gating plugin blocks its events until removed/restarted.
+
+### ID-6: Diff rendering comes from structured tool details
+The TUI must **not** infer diffs from `+`/`-` prefixes (it miscolours ordinary
+output such as Markdown lists). Diffs belong in a tool result's structured
+`details`, rendered by the UI — the way Pi (`ToolResultMessage.details`) and
+Claude do it. **Status:** deferred — `ToolResult`/`ToolOutcome`/`AgentEvent` do
+not carry `details` yet, and the prefix heuristic was removed.
+
+### ID-7: TUI wraps text itself
+The transcript wraps lines in `lupo-tui::wrap` and renders the exact visible
+slice, rather than relying on `Paragraph::scroll` + `line_count` (an unstable
+ratatui API that did not match the render). It is unicode-width aware.
+**Status:** implemented. Also removes an unstable-feature dependency.
+
+### ID-8: TUI caches the layout per entry
+Each entry's wrapped lines are cached and recomputed only when that entry or the
+width changes; the scrollbar draws over the right edge so the width stays
+stable. **Rationale:** a full re-parse/re-wrap every frame made long sessions
+crawl. **Status:** implemented.
+
+### ID-9: Manifest parsing is strict
+`lupo-plugin.toml` rejects unknown fields so typos surface early, validates
+names against the Agent Skills rules, requires at most one entry point, and
+rejects resource paths that escape the plugin root. **Status:** implemented.
+
+### ID-10: Sessions use runtime sqlx queries, not compile-time macros
+`query`/`query_as`/`query_scalar` instead of `query!`. **Rationale:** CI needs
+no live database or `.sqlx` offline cache. **Status:** implemented; can adopt
+`cargo sqlx prepare` later.
+
+### ID-11: Hand-rolled frontmatter parser
+Resources parse `---` frontmatter with a small dependency-free parser (scalars,
+quotes, `|`/`>` blocks). **Rationale:** avoid an archived/heavy YAML dependency.
+**Status:** implemented. Limitation: nested maps/lists are skipped, not parsed.
+
+### ID-12: Discovery order and trust
+Sources load user → project → configured; a later source overrides an earlier
+one with the same name (project overrides user). Project plugins load only when
+the project is already in the trust store. **Status:** implemented. The
+interactive trust *prompt* does not exist yet.
+
+### ID-13: Credentials: literal or `$ENV`
+An API key is a literal or a `$VAR`/`${VAR}` reference resolved at build time.
+No implicit per-provider env lookup; `!command` is not supported.
+**Status:** implemented.
+
+### ID-14: Providers are selected by `provider/model`
+`settings.model = "provider/model"`; the provider name is the part before the
+**first** slash (so OpenRouter ids like `anthropic/claude-3.5-sonnet` work).
+**Status:** implemented.
+
+### ID-15: Built-in `find` folds `glob`
+There is no separate `glob` tool; `find` does glob search, matching Pi's naming.
+**Status:** implemented.
+
+### ID-16: CLI arguments are hand-parsed
+No argument-parsing dependency; a small loop handles `--continue`,
+`--resume`, `--sessions`, `--import-pi`, `--help`. **Status:** implemented.
+
+### ID-17: Cancellation reaches tools
+`ToolExecutor::execute` takes a `CancellationToken`; the agent stops a running
+tool via a biased select and `ToolContext` carries the token. **Status:**
+implemented.
