@@ -23,6 +23,7 @@ use lupo_plugins::event::{
 };
 use lupo_plugins::{Decision, Event, EventBus};
 
+use crate::approval::{Approval, ApprovalRequest, Approver};
 use crate::event::AgentEvent;
 use crate::executor::{ToolExecutor, ToolOutcome};
 use crate::prompt;
@@ -52,6 +53,7 @@ pub struct Agent {
     temperature: Option<f32>,
     cancel: CancellationToken,
     events: Option<Arc<EventBus>>,
+    approver: Option<Arc<dyn Approver>>,
 }
 
 impl Agent {
@@ -73,6 +75,7 @@ impl Agent {
             temperature: None,
             cancel: CancellationToken::new(),
             events: None,
+            approver: None,
         }
     }
 
@@ -148,6 +151,39 @@ impl Agent {
     pub fn with_events(mut self, bus: Arc<EventBus>) -> Self {
         self.events = Some(bus);
         self
+    }
+
+    /// Resolve `Decision::Ask` through an interactive approver.
+    pub fn with_approver(mut self, approver: Arc<dyn Approver>) -> Self {
+        self.approver = Some(approver);
+        self
+    }
+
+    /// Resolve a gate decision, asking the approver on `Ask`.
+    async fn resolve_permission(
+        &self,
+        decision: Decision,
+        tool: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<String> {
+        match decision {
+            Decision::Continue => None,
+            Decision::Block { reason } | Decision::Cancel { reason } => Some(reason),
+            Decision::Ask { reason } => match &self.approver {
+                Some(approver) => {
+                    let request = ApprovalRequest {
+                        tool: tool.to_string(),
+                        arguments: arguments.clone(),
+                        reason: reason.clone(),
+                    };
+                    match approver.approve(request).await {
+                        Approval::Allow => None,
+                        Approval::Deny => Some(format!("denied by user: {reason}")),
+                    }
+                }
+                None => Some(format!("requires approval: {reason}")),
+            },
+        }
     }
 
     async fn dispatch(&self, event: &mut Event) -> Decision {
@@ -262,14 +298,12 @@ impl Agent {
                     name: call.name.clone(),
                     arguments: call.arguments.clone(),
                 });
-                let blocked = match self.dispatch(&mut before).await {
-                    Decision::Continue => None,
-                    decision => Some(decision_reason(&decision)),
-                };
+                let decision = self.dispatch(&mut before).await;
                 let (name, arguments) = match before {
                     Event::BeforeToolCall(call) => (call.name, call.arguments),
                     _ => (call.name.clone(), call.arguments.clone()),
                 };
+                let blocked = self.resolve_permission(decision, &name, &arguments).await;
 
                 on_event(AgentEvent::ToolCallStarted {
                     id: call.id.clone(),
@@ -374,7 +408,9 @@ fn tool_calls_of(message: &AssistantMessage) -> Vec<ToolCall> {
 
 fn decision_reason(decision: &Decision) -> String {
     match decision {
-        Decision::Block { reason } | Decision::Cancel { reason } => reason.clone(),
+        Decision::Ask { reason } | Decision::Block { reason } | Decision::Cancel { reason } => {
+            reason.clone()
+        }
         Decision::Continue => String::new(),
     }
 }
@@ -616,5 +652,89 @@ mod tests {
 
         assert!(events.iter().any(|e| matches!(e, AgentEvent::Error(_))));
         assert!(agent.messages().is_empty());
+    }
+
+    struct AskGate;
+
+    #[async_trait::async_trait]
+    impl EventHandler for AskGate {
+        fn accepts(&self, event: &Event) -> bool {
+            matches!(event, Event::BeforeToolCall(_))
+        }
+
+        async fn handle(&self, _event: &mut Event) -> Decision {
+            Decision::Ask {
+                reason: "confirm".into(),
+            }
+        }
+    }
+
+    struct FixedApprover(Approval);
+
+    #[async_trait::async_trait]
+    impl Approver for FixedApprover {
+        async fn approve(&self, _request: ApprovalRequest) -> Approval {
+            self.0
+        }
+    }
+
+    async fn run_with_ask(approver: Option<Approval>) -> Vec<AgentEvent> {
+        let mut bus = EventBus::new();
+        bus.subscribe(Arc::new(AskGate));
+        let mut agent = agent(vec![
+            vec![
+                ProviderEvent::ToolCallDelta {
+                    index: 0,
+                    id: Some("c1".into()),
+                    name: Some("read".into()),
+                    arguments: "{}".into(),
+                },
+                ProviderEvent::Done(lupo_core::StopReason::ToolUse),
+            ],
+            vec![ProviderEvent::Done(lupo_core::StopReason::Stop)],
+        ])
+        .with_events(Arc::new(bus));
+        if let Some(approval) = approver {
+            agent = agent.with_approver(Arc::new(FixedApprover(approval)));
+        }
+
+        let mut events = Vec::new();
+        agent
+            .run(user("hi"), &mut |event| events.push(event))
+            .await
+            .unwrap();
+        events
+    }
+
+    #[tokio::test]
+    async fn approval_allows_the_tool() {
+        let events = run_with_ask(Some(Approval::Allow)).await;
+        assert!(events.iter().any(|event| matches!(
+            event,
+            AgentEvent::ToolCallFinished {
+                is_error: false,
+                ..
+            }
+        )));
+    }
+
+    #[tokio::test]
+    async fn approval_denies_the_tool() {
+        let events = run_with_ask(Some(Approval::Deny)).await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallFinished { is_error: true, .. }))
+        );
+    }
+
+    #[tokio::test]
+    async fn approval_without_approver_blocks() {
+        let events = run_with_ask(None).await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, AgentEvent::ToolCallFinished { is_error: true, .. }))
+        );
     }
 }

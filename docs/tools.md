@@ -61,10 +61,17 @@ schemas are strict (`additionalProperties: false`).
 2. Register it: either in `tools::builtin_tools()` (first-party) or from a
    plugin via `PluginApi::register_tool`.
 
+## Permissions
+
+`builtin:permissions` gates every tool call through `beforeToolCall`. Rules are
+`Tool` or `Tool(specifier)` (tool names compare case-insensitively, so `Bash`
+matches `bash`); `deny` beats `allow` beats `ask`, and an unmatched call falls
+back to the mode. An `ask` verdict prompts for approval in the TUI (and blocks
+when no approver is present). See [plugin-system.md](plugin-system.md) and
+[decisions.md](decisions.md#id-18-interactive-approval-flows-through-the-agent).
+
 ## Not yet implemented
 
-- Permissions (allow/ask/deny) — the `beforeToolCall` gate exists, but no policy
-  plugin does; tools run unconditionally today.
 - Deferred/codemode exposure and a `tool_search`/`codemode` tool.
 - Editing tools do not return structured diffs (see
   [decisions.md](decisions.md#id-6-diff-rendering-comes-from-structured-tool-details)).

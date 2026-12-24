@@ -54,6 +54,10 @@ layout width stays stable — which is what makes the cache effective.
 | Ctrl+O | expand all tool output (or collapse all) |
 | Esc | quit |
 
+While a **permission prompt** is showing (a tool call needs approval), the next
+key answers it: **y / Enter** allow, **n / Esc** deny. The prompt shows the tool,
+its arguments, and why approval is needed.
+
 Mouse capture is enabled while running. Keys and mouse events are read on a
 background thread and forwarded to the async loop.
 

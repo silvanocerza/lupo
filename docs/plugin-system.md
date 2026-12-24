@@ -190,6 +190,7 @@ timeouts, non-zero exits, and non-2xx responses **block** the operation.
 | Plugin | Provides |
 |---|---|
 | `builtin:tools` | read, write, edit, ls, grep, find, bash |
+| `builtin:permissions` | allow/ask/deny rules + mode over `beforeToolCall`; `ask` prompts in the TUI |
 | `builtin:hooks` | external command/HTTP hooks from settings |
 
 Everything else in the D10 list is still to come (see [roadmap.md](roadmap.md)).

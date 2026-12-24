@@ -3,9 +3,36 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use lupo_agent::{ToolExecutor, ToolOutcome};
+use lupo_agent::{Approval, ApprovalRequest, Approver, ToolExecutor, ToolOutcome};
 use lupo_plugins::{Plugin, PluginApi, PluginResult};
 use lupo_tools::{ToolContext, ToolRegistry};
+use tokio::sync::{mpsc, oneshot};
+
+/// Forwards approval requests to the TUI and awaits the answer.
+pub struct ChannelApprover {
+    requests: mpsc::UnboundedSender<(ApprovalRequest, oneshot::Sender<Approval>)>,
+}
+
+impl ChannelApprover {
+    /// Build an approver that sends requests on `requests`.
+    pub fn new(
+        requests: mpsc::UnboundedSender<(ApprovalRequest, oneshot::Sender<Approval>)>,
+    ) -> Self {
+        Self { requests }
+    }
+}
+
+#[async_trait::async_trait]
+impl Approver for ChannelApprover {
+    async fn approve(&self, request: ApprovalRequest) -> Approval {
+        let (respond, answer) = oneshot::channel();
+        if self.requests.send((request, respond)).is_err() {
+            // No UI to answer: fail closed.
+            return Approval::Deny;
+        }
+        answer.await.unwrap_or(Approval::Deny)
+    }
+}
 
 /// `builtin:tools` registers the first-party filesystem and shell tools.
 pub struct ToolsPlugin;

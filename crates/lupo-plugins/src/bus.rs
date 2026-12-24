@@ -23,6 +23,8 @@ use crate::event::{CustomEvent, Event, EventError};
 pub enum Decision {
     /// No opinion; dispatch continues.
     Continue,
+    /// The operation needs user approval with a reason.
+    Ask { reason: String },
     /// Block the operation with a reason.
     Block { reason: String },
     /// Cancel the operation with a reason.

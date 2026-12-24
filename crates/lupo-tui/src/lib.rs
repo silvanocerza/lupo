@@ -16,11 +16,12 @@ pub use entry::Entry;
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
-use lupo_agent::AgentEvent;
+use lupo_agent::{AgentEvent, Approval, ApprovalRequest};
 use lupo_core::Message;
 use ratatui::crossterm::event::{self, DisableMouseCapture, EnableMouseCapture};
 use ratatui::crossterm::execute;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
+use tokio::sync::oneshot;
 
 /// Run the interactive UI until the user quits.
 ///
@@ -30,6 +31,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender};
 pub async fn run(
     input: UnboundedSender<String>,
     mut events: UnboundedReceiver<AgentEvent>,
+    mut approvals: UnboundedReceiver<(ApprovalRequest, oneshot::Sender<Approval>)>,
     model: Option<String>,
     history: Vec<Message>,
 ) -> Result<()> {
@@ -65,6 +67,7 @@ pub async fn run(
                 }
             }
             Some(event) = events.recv() => app.apply(event),
+            Some((request, respond)) = approvals.recv() => app.set_pending(request, respond),
             _ = tick.tick() => {}
         }
 

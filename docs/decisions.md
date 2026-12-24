@@ -63,8 +63,12 @@ exist so far; the rest are Phase 5.
 ### D11 — Permissions: Claude-like, as an optional plugin
 allow/ask/deny rules plus modes (default, accept-edits, plan, bypass), shipped
 as `builtin:permissions`. Core provides the *gate* (the `beforeToolCall` event);
-the policy ships as a plugin. **Status:** decided — the gate exists, the plugin
-does not.
+the policy ships as a plugin. Rules are `Tool` or `Tool(specifier)`; `deny`
+beats `allow` beats `ask`. **Status:** implemented, including interactive
+approval (see [ID-18](#id-18-interactive-approval-flows-through-the-agent)).
+Mode defaults: `default` allows read-only tools and asks otherwise;
+`acceptEdits` also allows edits; `plan` allows read-only and denies the rest;
+`bypass` allows everything.
 
 ### D12 — Lupo's own naming and paths
 Respect `XDG_*` when set, else OS standard (macOS `~/Library`, Windows
@@ -170,3 +174,12 @@ No argument-parsing dependency; a small loop handles `--continue`,
 `ToolExecutor::execute` takes a `CancellationToken`; the agent stops a running
 tool via a biased select and `ToolContext` carries the token. **Status:**
 implemented.
+
+### ID-18: Interactive approval flows through the agent
+A plugin cannot reach the UI, so approval is a first-class decision: a
+`beforeToolCall` handler returns `Decision::Ask { reason }`, and the agent
+resolves it through its `Approver` trait (`lupo_agent::Approver`). The CLI
+implements the approver by forwarding the request to the TUI over a channel and
+awaiting a oneshot answer; the TUI shows a "Permission required" prompt (y/Enter
+allow, n/Esc deny). **Without an approver, an `ask` blocks (fail closed).**
+**Status:** implemented.

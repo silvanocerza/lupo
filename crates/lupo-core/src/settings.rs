@@ -32,6 +32,41 @@ pub struct Settings {
     pub providers: BTreeMap<String, ProviderConfig>,
     /// External hooks run on lifecycle events.
     pub hooks: Vec<HookConfig>,
+    /// Permission rules and mode.
+    pub permissions: Permissions,
+}
+
+/// How tool calls are permitted when no rule matches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PermissionMode {
+    /// Read-only tools are allowed; other tools need approval.
+    #[default]
+    Default,
+    /// Like `Default`, but file edits are allowed.
+    AcceptEdits,
+    /// Read-only tools are allowed; mutating tools are denied.
+    Plan,
+    /// Every tool call is allowed.
+    Bypass,
+}
+
+/// Permission configuration for the `builtin:permissions` plugin.
+///
+/// Rules are `Tool` or `Tool(specifier)` (for example `Bash(npm run *)` or
+/// `read(src/*)`). `deny` beats `allow` beats `ask`; an unmatched call falls
+/// back to the mode.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Permissions {
+    /// The active mode.
+    pub mode: PermissionMode,
+    /// Rules that allow a call without asking.
+    pub allow: Vec<String>,
+    /// Rules that require approval.
+    pub ask: Vec<String>,
+    /// Rules that block a call.
+    pub deny: Vec<String>,
 }
 
 /// An external hook: a command or HTTP endpoint run when an event fires.

@@ -7,7 +7,9 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
-use lupo_plugins::{Discovery, HooksPlugin, PluginRegistry, RemotePlugin, TrustStore};
+use lupo_plugins::{
+    Discovery, HooksPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin, TrustStore,
+};
 use lupo_store::Store;
 use lupo_tools::ToolRegistry;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -199,11 +201,13 @@ async fn main() -> Result<()> {
         registry: Arc::new(tools),
         cwd: cwd.clone(),
     });
+    let (approval_tx, approval_rx) = mpsc::unbounded_channel();
     let mut agent = Agent::new(model, provider, executor)
         .with_events(bus)
         .with_tools(definitions)
         .with_cwd(cwd)
-        .with_messages(history.clone());
+        .with_messages(history.clone())
+        .with_approver(Arc::new(builtins::ChannelApprover::new(approval_tx)));
     if let Some(system) = &settings.system_prompt {
         agent = agent.with_system(system.clone());
     }
@@ -216,7 +220,7 @@ async fn main() -> Result<()> {
     let worker = run_agent(agent, store.clone(), session.id.clone(), input_rx, event_tx);
     tokio::spawn(worker);
 
-    lupo_tui::run(input_tx, event_rx, Some(model_label), history).await
+    lupo_tui::run(input_tx, event_rx, approval_rx, Some(model_label), history).await
 }
 
 /// Import a Pi session file, or every `.jsonl` under a directory.
@@ -289,8 +293,12 @@ async fn load_plugins(
 ) -> PluginRegistry {
     let mut plugins = PluginRegistry::new();
 
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 2] = [
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 3] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
+        (
+            "permissions",
+            Arc::new(PermissionsPlugin::new(settings.permissions.clone())),
+        ),
         ("hooks", Arc::new(HooksPlugin::new(settings.hooks.clone()))),
     ];
     for (name, plugin) in builtins {

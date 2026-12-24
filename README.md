@@ -4,12 +4,11 @@ A Rust coding-agent harness — a ground-up port of [Pi](https://pi.dev) with
 Lupo's own internals, and a first-class plugin system for skills, MCP servers,
 hooks, tools, commands, agents, providers, and themes.
 
-> **Status: Phases 0–4 are done.** Lupo is a working single-session coding agent:
-> it talks to an OpenAI-compatible provider, runs tools, loads plugins and hooks,
-> and persists sessions to SQLite (with a Pi session importer). Phase 5
-> (Claude-shaped defaults as plugins) and Phase 6 (interfaces and distribution)
-> are not started. Note: **tools currently run without permission checks.**
-> See [docs/roadmap.md](docs/roadmap.md).
+> **Status: Phases 0–4 are done and Phase 5 is in progress.** Lupo is a working
+> single-session coding agent: it talks to an OpenAI-compatible provider, runs
+> tools, loads plugins and hooks, and persists sessions to SQLite (with a Pi
+> session importer). `builtin:permissions` now gates tool calls. See
+> [docs/roadmap.md](docs/roadmap.md).
 
 ## Goals
 
@@ -62,6 +61,13 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # event = "beforeToolCall"
 # matcher = "bash"
 # command = ["/path/to/guard.sh"]
+
+# Optional: permissions. The default mode allows read-only tools and asks for
+# the rest (a y/n prompt in the TUI); set mode = "bypass" to allow all.
+# [permissions]
+# mode = "default"                 # default | acceptEdits | plan | bypass
+# allow = ["read", "Bash(npm run *)"]
+# deny = ["Bash(rm *)"]
 ```
 
 `model` is `provider/model`; the provider name is the part before the first

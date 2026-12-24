@@ -14,7 +14,9 @@ pub use message::{
 };
 pub use model::{Model, ThinkingLevel};
 pub use paths::Paths;
-pub use settings::{HookConfig, Plugins, ProviderConfig, Settings, SettingsError};
+pub use settings::{
+    HookConfig, PermissionMode, Permissions, Plugins, ProviderConfig, Settings, SettingsError,
+};
 pub use tool::ToolDefinition;
 pub use usage::{Cost, Usage};
 

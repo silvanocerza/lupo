@@ -3,7 +3,7 @@
 use std::cmp;
 use std::ops::Range;
 
-use lupo_agent::AgentEvent;
+use lupo_agent::{AgentEvent, Approval, ApprovalRequest};
 use lupo_core::{ContentBlock, Message, Usage};
 use ratatui::Frame;
 use ratatui::crossterm::event::{
@@ -15,9 +15,10 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{
-    Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Widget,
+    Block, Borders, Paragraph, Scrollbar, ScrollbarOrientation, ScrollbarState, Widget, Wrap,
 };
 use ratatui_textarea::{Input, Key, TextArea};
+use tokio::sync::oneshot;
 
 use crate::entry::Entry;
 
@@ -50,6 +51,14 @@ pub struct App {
     usage: Usage,
     history: Vec<String>,
     history_index: Option<usize>,
+    /// A permission request awaiting the user's answer.
+    pending: Option<Pending>,
+}
+
+/// A permission request and the channel to answer it.
+struct Pending {
+    request: ApprovalRequest,
+    respond: oneshot::Sender<Approval>,
 }
 
 impl Default for App {
@@ -81,6 +90,7 @@ impl App {
             usage: Usage::default(),
             history: Vec::new(),
             history_index: None,
+            pending: None,
         }
     }
 
@@ -162,8 +172,36 @@ impl App {
         &self.transcript
     }
 
+    /// Queue a permission request for the user to answer.
+    pub fn set_pending(&mut self, request: ApprovalRequest, respond: oneshot::Sender<Approval>) {
+        self.pending = Some(Pending { request, respond });
+    }
+
+    fn resolve_pending(&mut self, approval: Approval) {
+        if let Some(pending) = self.pending.take() {
+            let _ = pending.respond.send(approval);
+        }
+        self.stick_to_bottom = true;
+    }
+
     /// Handle a terminal event. Returns submitted text on Enter.
     pub fn handle_event(&mut self, event: Event) -> Option<String> {
+        // A pending permission request swallows the next key(s).
+        if self.pending.is_some() {
+            if let Event::Key(key) = event
+                && key.kind == KeyEventKind::Press
+            {
+                match key.code {
+                    KeyCode::Char('y' | 'Y') | KeyCode::Enter => {
+                        self.resolve_pending(Approval::Allow)
+                    }
+                    KeyCode::Char('n' | 'N') | KeyCode::Esc => self.resolve_pending(Approval::Deny),
+                    _ => {}
+                }
+            }
+            return None;
+        }
+
         match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('o') {
@@ -502,14 +540,21 @@ impl App {
     /// Render the app into the frame.
     pub fn draw(&mut self, frame: &mut Frame) {
         let input_height = cmp::max(3, self.input.lines().len()) as u16 + 2;
-        let [status_area, transcript_area, input_area] = frame.area().layout(&Layout::vertical([
-            Length(1),
-            Fill(1),
-            Length(input_height),
-        ]));
+        let prompt_height: u16 = if self.pending.is_some() { 5 } else { 0 };
+        let [status_area, transcript_area, prompt_area, input_area] =
+            frame.area().layout(&Layout::vertical([
+                Length(1),
+                Fill(1),
+                Length(prompt_height),
+                Length(input_height),
+            ]));
 
         let status = status_line(self.busy, &self.model, &self.usage);
         frame.render_widget(Paragraph::new(status), status_area);
+
+        if let Some(pending) = &self.pending {
+            render_prompt(frame, prompt_area, pending);
+        }
 
         self.ensure_layout(transcript_area.width);
         let total = self.flat.len();
@@ -551,6 +596,35 @@ fn text_of(blocks: &[ContentBlock]) -> String {
         .filter_map(ContentBlock::as_text)
         .collect::<Vec<_>>()
         .join("")
+}
+
+fn render_prompt(frame: &mut Frame, area: Rect, pending: &Pending) {
+    let lines = vec![
+        Line::from(vec![
+            Span::styled("Allow ", Style::new().fg(Color::Yellow)),
+            Span::styled(
+                pending.request.tool.clone(),
+                Style::new().add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" ?", Style::new().fg(Color::Yellow)),
+        ]),
+        Line::from(Span::styled(
+            pending.request.arguments.to_string(),
+            Style::new().fg(Color::DarkGray),
+        )),
+        Line::from(Span::styled(
+            format!("{}  -  [y] allow   [n] deny", pending.request.reason),
+            Style::new().fg(Color::DarkGray),
+        )),
+    ];
+    let block = Block::new()
+        .borders(Borders::ALL)
+        .border_style(Style::new().yellow())
+        .title("Permission required");
+    frame.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
+        area,
+    );
 }
 
 fn status_line(busy: bool, model: &str, usage: &Usage) -> Line<'static> {

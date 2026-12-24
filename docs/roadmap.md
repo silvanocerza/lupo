@@ -34,13 +34,13 @@ SQLite schema + migrations, session/entry model + tree ops, compaction-aware
 context building, Pi importer, CLI persistence + resume/continue, TUI history
 restore. See [sessions.md](sessions.md).
 
-## Phase 5 — Claude-shaped defaults (as plugins) — Not started
+## Phase 5 — Claude-shaped defaults (as plugins) — In progress
 
 Each is a disableable plugin. Ordered as I would build them:
 
 | Step | Plugin | Notes |
 |---|---|---|
-| 5.1 | `builtin:permissions` | allow/ask/deny rules + modes; gates `beforeToolCall`. **Highest priority — tools run unconditionally today.** |
+| 5.1 | **done** `builtin:permissions` | allow/ask/deny rules + modes; gates `beforeToolCall`; interactive `ask` approval in the TUI. |
 | 5.2 | `builtin:memory` | `AGENTS.md`/`CLAUDE.md` context files into the system prompt |
 | 5.3 | `builtin:commands` | wire the resource loaders; slash commands + prompt templates |
 | 5.4 | `builtin:skills` | wire skills into the system prompt; `/skill:name` |

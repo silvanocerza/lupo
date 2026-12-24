@@ -102,6 +102,7 @@ crates/
 Phases 0–4 are implemented: workspace, core types, an OpenAI-compatible
 streaming provider, the agent loop, tools, the plugin runtime, the TUI, and
 SQLite-backed sessions with a Pi importer. Phase 5 (Claude-shaped defaults as
-plugins) and Phase 6 (interfaces and distribution) are not started. **Tools
-currently run without permission checks** — adding `builtin:permissions` is the
-next priority. See [docs/roadmap.md](docs/roadmap.md).
+plugins) is in progress: `builtin:permissions` now gates tool calls (default
+mode allows read-only tools and asks otherwise; an `ask` currently blocks until
+interactive approval exists). Phase 6 (interfaces and distribution) is not
+started. See [docs/roadmap.md](docs/roadmap.md).
