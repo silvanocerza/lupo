@@ -103,7 +103,7 @@ fn decide(config: &Permissions, tool: &str, arguments: &Value) -> Verdict {
 }
 
 fn mode_default(mode: PermissionMode, tool: &str) -> Verdict {
-    let read_only = matches!(tool, "read" | "ls" | "grep" | "find");
+    let read_only = matches!(tool, "read" | "ls" | "grep" | "find" | "skill");
     let edits = matches!(tool, "write" | "edit");
     match mode {
         PermissionMode::Bypass => Verdict::Allow,
@@ -273,7 +273,7 @@ mod tests {
             .init(&mut api)
             .await
             .unwrap();
-        let (handlers, _, _) = api.into_parts();
+        let (handlers, _, _, _) = api.into_parts();
         let handler = handlers.into_iter().next().unwrap();
 
         let mut event = Event::BeforeToolCall(crate::event::BeforeToolCall {
@@ -294,7 +294,7 @@ mod tests {
             .init(&mut api)
             .await
             .unwrap();
-        let (handlers, _, _) = api.into_parts();
+        let (handlers, _, _, _) = api.into_parts();
         let handler = handlers.into_iter().next().unwrap();
 
         let mut event = Event::BeforeToolCall(crate::event::BeforeToolCall {

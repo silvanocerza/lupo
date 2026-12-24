@@ -42,8 +42,8 @@ Each is a disableable plugin. Ordered as I would build them:
 |---|---|---|
 | 5.1 | **done** `builtin:permissions` | allow/ask/deny rules + modes; gates `beforeToolCall`; interactive `ask` approval in the TUI. |
 | 5.2 | **done** `builtin:memory` | `AGENTS.md` context files appended to the system prompt (`CLAUDE.md` is left to `builtin:claude-compat`) |
-| 5.3 | `builtin:commands` | wire the resource loaders; slash commands + prompt templates |
-| 5.4 | `builtin:skills` | wire skills into the system prompt; `/skill:name` |
+| 5.3 | **done** `builtin:commands` | Markdown prompt templates as `/slash` commands; completion popup + `$ARGUMENTS` expansion in the TUI |
+| 5.4 | **done** `builtin:skills` | `SKILL.md` skills advertised in the system prompt, loaded on demand via the `skill` tool, plus `/skill:<name>` |
 | 5.5 | `builtin:todo` | task-list tool + rendering |
 | 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions |
 | 5.7 | `builtin:plan` | plan mode + `ExitPlanMode` |

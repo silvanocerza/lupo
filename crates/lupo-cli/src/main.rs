@@ -8,8 +8,8 @@ use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
-    Discovery, HooksPlugin, MemoryPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin,
-    TrustStore,
+    CommandsPlugin, Discovery, HooksPlugin, MemoryPlugin, PermissionsPlugin, PluginRegistry,
+    RemotePlugin, SkillsPlugin, TrustStore,
 };
 use lupo_store::Store;
 use lupo_tools::ToolRegistry;
@@ -151,6 +151,15 @@ async fn main() -> Result<()> {
     }
     let definitions = tools.definitions();
     let bus = Arc::new(plugins.build_bus());
+    let commands: Vec<lupo_tui::CommandInfo> = plugins
+        .commands()
+        .map(|command| lupo_tui::CommandInfo {
+            name: command.name.clone(),
+            description: command.description.clone(),
+            argument_hint: command.argument_hint.clone(),
+            body: command.body.clone(),
+        })
+        .collect();
 
     let (provider_name, model_id) = settings
         .model
@@ -221,7 +230,15 @@ async fn main() -> Result<()> {
     let worker = run_agent(agent, store.clone(), session.id.clone(), input_rx, event_tx);
     tokio::spawn(worker);
 
-    lupo_tui::run(input_tx, event_rx, approval_rx, Some(model_label), history).await
+    lupo_tui::run(
+        input_tx,
+        event_rx,
+        approval_rx,
+        Some(model_label),
+        history,
+        commands,
+    )
+    .await
 }
 
 /// Import a Pi session file, or every `.jsonl` under a directory.
@@ -298,7 +315,13 @@ async fn load_plugins(
         .map(Path::to_path_buf)
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default();
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 4] = [
+    let mut command_roots = vec![paths.config_dir.join("commands")];
+    let mut skill_roots = vec![paths.config_dir.join("skills")];
+    if let Some(root) = project_root {
+        command_roots.push(root.join(".lupo").join("commands"));
+        skill_roots.push(root.join(".lupo").join("skills"));
+    }
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 6] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
         (
             "memory",
@@ -307,6 +330,8 @@ async fn load_plugins(
                 Some(paths.config_dir.clone()),
             )),
         ),
+        ("commands", Arc::new(CommandsPlugin::new(command_roots))),
+        ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
         (
             "permissions",
             Arc::new(PermissionsPlugin::new(settings.permissions.clone())),

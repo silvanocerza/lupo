@@ -9,6 +9,7 @@
 mod agent;
 pub mod bus;
 mod command;
+mod commands;
 mod discovery;
 pub mod event;
 mod frontmatter;
@@ -22,11 +23,13 @@ mod registry;
 mod remote;
 mod rpc;
 mod skill;
+mod skills;
 mod trust;
 
 pub use agent::{Agent, AgentError, load_agent_file, load_agents};
 pub use bus::{Decision, EventBus, EventHandler};
 pub use command::{Command, CommandError, load_command_file, load_commands};
+pub use commands::CommandsPlugin;
 pub use discovery::{DiscoveredPlugin, Discovery, PluginSource};
 pub use event::{CustomEvent, Event, EventError};
 pub use frontmatter::{Frontmatter, FrontmatterError};
@@ -40,4 +43,5 @@ pub use registry::PluginRegistry;
 pub use remote::{RemoteError, RemoteEventHandler, RemoteInfo, RemotePlugin};
 pub use rpc::{Connection, Incoming};
 pub use skill::{SKILL_FILE, Skill, SkillError, load_skill_file, load_skills};
+pub use skills::SkillsPlugin;
 pub use trust::{TrustError, TrustStore};

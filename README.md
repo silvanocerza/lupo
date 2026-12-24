@@ -7,7 +7,8 @@ hooks, tools, commands, agents, providers, and themes.
 > **Status: Phases 0–4 are done and Phase 5 is in progress.** Lupo is a working
 > single-session coding agent: it talks to an OpenAI-compatible provider, runs
 > tools, loads plugins and hooks, and persists sessions to SQLite (with a Pi
-> session importer). `builtin:permissions` now gates tool calls. See
+> session importer). `builtin:permissions` (with interactive approval),
+> `builtin:memory`, `builtin:commands`, and `builtin:skills` now ship. See
 > [docs/roadmap.md](docs/roadmap.md).
 
 ## Goals
@@ -72,6 +73,13 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 
 `model` is `provider/model`; the provider name is the part before the first
 slash.
+
+`builtin:memory` appends `AGENTS.md` (from the user config dir and every
+ancestor of the working directory) to the system prompt. `builtin:commands`
+turns Markdown prompt templates into `/slash` commands, loaded from
+`<config>/commands/*.md` and `<project>/.lupo/commands/*.md`. `builtin:skills`
+advertises `SKILL.md` skills (from `<config>/skills` and `<project>/.lupo/skills`)
+to the model and exposes them as `/skill:<name>`.
 
 ## Usage
 

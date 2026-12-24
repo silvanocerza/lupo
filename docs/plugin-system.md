@@ -137,13 +137,13 @@ pub trait Plugin: Send + Sync {
 }
 ```
 
-`PluginApi` currently offers `on(handler)`, `register_provider(provider)`, and
-`register_tool(tool)`. (UI contributions are not implemented — see
-[tui.md](tui.md#ui-extensibility).)
+`PluginApi` currently offers `on(handler)`, `register_provider(provider)`,
+`register_tool(tool)`, and `register_command(command)`. (UI contributions are not
+implemented — see [tui.md](tui.md#ui-extensibility).)
 
 `PluginRegistry::register(plugin, builtin)` initializes the plugin and stores its
 contributions; `disable`/`enable`/`is_enabled` (by qualified name);
-`event_handlers()`, `providers()`, `tools()`, `build_bus()`.
+`event_handlers()`, `providers()`, `tools()`, `commands()`, `build_bus()`.
 
 ## Out-of-process plugins (JSON-RPC over stdio)
 
@@ -193,6 +193,8 @@ timeouts, non-zero exits, and non-2xx responses **block** the operation.
 |---|---|
 | `builtin:tools` | read, write, edit, ls, grep, find, bash |
 | `builtin:memory` | `AGENTS.md` context files appended to the system prompt |
+| `builtin:commands` | Markdown prompt templates as `/slash` commands (project + user) |
+| `builtin:skills` | `SKILL.md` skills: system-prompt listing, a `skill` tool, and `/skill:<name>` |
 | `builtin:permissions` | allow/ask/deny rules + mode over `beforeToolCall`; `ask` prompts in the TUI |
 | `builtin:hooks` | external command/HTTP hooks from settings |
 

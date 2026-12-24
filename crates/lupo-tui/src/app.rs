@@ -20,12 +20,15 @@ use ratatui::widgets::{
 use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
+use crate::CommandInfo;
 use crate::entry::Entry;
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
 /// Rows scrolled per PageUp/PageDown.
 const SCROLL_PAGE: u16 = 10;
+/// Most command completions shown at once.
+const MAX_COMPLETIONS: usize = 8;
 
 /// The interactive application.
 pub struct App {
@@ -53,6 +56,10 @@ pub struct App {
     history_index: Option<usize>,
     /// A permission request awaiting the user's answer.
     pending: Option<Pending>,
+    /// Slash commands available in this session.
+    commands: Vec<CommandInfo>,
+    /// The highlighted completion, if the user moved the selection.
+    completion_index: Option<usize>,
 }
 
 /// A permission request and the channel to answer it.
@@ -91,6 +98,8 @@ impl App {
             history: Vec::new(),
             history_index: None,
             pending: None,
+            commands: Vec::new(),
+            completion_index: None,
         }
     }
 
@@ -154,6 +163,12 @@ impl App {
     /// Set the model label shown in the status bar.
     pub fn with_model(mut self, model: impl Into<String>) -> Self {
         self.model = model.into();
+        self
+    }
+
+    /// Set the available slash commands.
+    pub fn with_commands(mut self, commands: Vec<CommandInfo>) -> Self {
+        self.commands = commands;
         self
     }
 
@@ -260,6 +275,33 @@ impl App {
                 shift: false,
             } => self.submit(),
             Input {
+                key: Key::Tab,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } if !self.completions().is_empty() => {
+                self.complete_selected();
+                None
+            }
+            Input {
+                key: Key::Up,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } if !self.completions().is_empty() => {
+                self.move_completion(-1);
+                None
+            }
+            Input {
+                key: Key::Down,
+                ctrl: false,
+                alt: false,
+                shift: false,
+            } if !self.completions().is_empty() => {
+                self.move_completion(1);
+                None
+            }
+            Input {
                 key: Key::Up,
                 ctrl: false,
                 alt: false,
@@ -279,6 +321,7 @@ impl App {
             }
             input => {
                 self.history_index = None;
+                self.completion_index = None;
                 self.input.input(input);
                 None
             }
@@ -298,10 +341,84 @@ impl App {
         self.transcript.push(Entry::User(text.clone()));
         self.history.push(text.clone());
         self.history_index = None;
+        self.completion_index = None;
         self.busy = true;
         self.stick_to_bottom = true;
         self.layout_dirty = true;
-        Some(text)
+        Some(self.expand(&text))
+    }
+
+    /// The current input text.
+    fn input_text(&self) -> String {
+        self.input.lines().join("\n")
+    }
+
+    /// Indices into `commands` matching the partially typed slash command.
+    fn completions(&self) -> Vec<usize> {
+        let text = self.input_text();
+        let Some(rest) = text.trim_start().strip_prefix('/') else {
+            return Vec::new();
+        };
+        if rest.contains(char::is_whitespace) {
+            return Vec::new();
+        }
+        let prefix = rest.to_lowercase();
+        self.commands
+            .iter()
+            .enumerate()
+            .filter(|(_, command)| command.name.to_lowercase().starts_with(&prefix))
+            .map(|(index, _)| index)
+            .collect()
+    }
+
+    /// The selected command index, defaulting to the first match.
+    fn selected_command(&self) -> Option<usize> {
+        let matches = self.completions();
+        if matches.is_empty() {
+            return None;
+        }
+        let selected = self.completion_index.unwrap_or(0).min(matches.len() - 1);
+        matches.get(selected).copied()
+    }
+
+    /// Move the highlighted completion by `delta`, wrapping around.
+    fn move_completion(&mut self, delta: isize) {
+        let len = self.completions().len();
+        if len == 0 {
+            return;
+        }
+        let current = self.completion_index.unwrap_or(0) as isize;
+        self.completion_index = Some((current + delta).rem_euclid(len as isize) as usize);
+    }
+
+    /// Replace the input with the selected command.
+    fn complete_selected(&mut self) {
+        if let Some(index) = self.selected_command() {
+            let name = self.commands[index].name.clone();
+            self.set_input(&format!("/{name} "));
+        }
+        self.completion_index = None;
+    }
+
+    /// Expand a `/name args` slash command into its prompt template.
+    fn expand(&self, text: &str) -> String {
+        let Some(rest) = text.trim().strip_prefix('/') else {
+            return text.to_string();
+        };
+        let (name, args) = match rest.split_once(char::is_whitespace) {
+            Some((name, args)) => (name, args.trim()),
+            None => (rest, ""),
+        };
+        let Some(command) = self.commands.iter().find(|command| command.name == name) else {
+            return text.to_string();
+        };
+        if command.body.contains("$ARGUMENTS") {
+            command.body.replace("$ARGUMENTS", args)
+        } else if args.is_empty() {
+            command.body.clone()
+        } else {
+            format!("{}\n\n{}", command.body.trim_end(), args)
+        }
     }
 
     /// Recall the previous submitted message.
@@ -541,13 +658,26 @@ impl App {
     pub fn draw(&mut self, frame: &mut Frame) {
         let input_height = cmp::max(3, self.input.lines().len()) as u16 + 2;
         let prompt_height: u16 = if self.pending.is_some() { 5 } else { 0 };
-        let [status_area, transcript_area, prompt_area, input_area] =
-            frame.area().layout(&Layout::vertical([
-                Length(1),
-                Fill(1),
-                Length(prompt_height),
-                Length(input_height),
-            ]));
+        let completions = self.completions();
+        let completion_rows = completions.len().min(MAX_COMPLETIONS) as u16;
+        let completion_height = if completion_rows > 0 {
+            completion_rows + 2
+        } else {
+            0
+        };
+        let [
+            status_area,
+            transcript_area,
+            completion_area,
+            prompt_area,
+            input_area,
+        ] = frame.area().layout(&Layout::vertical([
+            Length(1),
+            Fill(1),
+            Length(completion_height),
+            Length(prompt_height),
+            Length(input_height),
+        ]));
 
         let status = status_line(self.busy, &self.model, &self.usage);
         frame.render_widget(Paragraph::new(status), status_area);
@@ -584,6 +714,16 @@ impl App {
             );
         }
 
+        if completion_height > 0 {
+            render_completions(
+                frame,
+                completion_area,
+                &self.commands,
+                &completions,
+                self.completion_index,
+            );
+        }
+
         self.input.set_block(input_block(self.busy));
         self.input.render(input_area, frame.buffer_mut());
     }
@@ -596,6 +736,58 @@ fn text_of(blocks: &[ContentBlock]) -> String {
         .filter_map(ContentBlock::as_text)
         .collect::<Vec<_>>()
         .join("")
+}
+
+/// Render the slash-command completion list.
+fn render_completions(
+    frame: &mut Frame,
+    area: Rect,
+    commands: &[CommandInfo],
+    matches: &[usize],
+    selected: Option<usize>,
+) {
+    let selected = selected.unwrap_or(0);
+    let start = completion_window(matches.len(), selected);
+    let lines: Vec<Line<'static>> = matches
+        .iter()
+        .skip(start)
+        .take(MAX_COMPLETIONS)
+        .enumerate()
+        .map(|(offset, &index)| {
+            let command = &commands[index];
+            let highlight = start + offset == selected;
+            let base = if highlight {
+                Style::new().fg(Color::Black).bg(Color::Cyan)
+            } else {
+                Style::new().fg(Color::DarkGray)
+            };
+            let mut spans = vec![Span::styled(
+                format!("/{}", command.name),
+                base.add_modifier(Modifier::BOLD),
+            )];
+            if let Some(hint) = &command.argument_hint {
+                spans.push(Span::styled(format!(" {hint}"), base));
+            }
+            if !command.description.is_empty() {
+                spans.push(Span::raw("  "));
+                spans.push(Span::styled(command.description.clone(), base));
+            }
+            Line::from(spans)
+        })
+        .collect();
+    let block = Block::new().borders(Borders::ALL).title("Commands");
+    frame.render_widget(Paragraph::new(lines).block(block), area);
+}
+
+/// The first match index to show so `selected` stays visible.
+fn completion_window(len: usize, selected: usize) -> usize {
+    if len <= MAX_COMPLETIONS {
+        0
+    } else {
+        selected
+            .saturating_sub(MAX_COMPLETIONS - 1)
+            .min(len - MAX_COMPLETIONS)
+    }
 }
 
 fn render_prompt(frame: &mut Frame, area: Rect, pending: &Pending) {
@@ -833,5 +1025,61 @@ mod tests {
             app.transcript()[0],
             Entry::Tool { expanded: true, .. }
         ));
+    }
+
+    fn command(name: &str, body: &str) -> CommandInfo {
+        CommandInfo {
+            name: name.into(),
+            description: format!("{name} command"),
+            argument_hint: None,
+            body: body.into(),
+        }
+    }
+
+    #[test]
+    fn expands_a_slash_command_with_arguments() {
+        let mut app = App::new().with_commands(vec![command("review", "Review $ARGUMENTS now")]);
+        type_text(&mut app, "/review auth code");
+        assert_eq!(
+            app.handle_input(key(Key::Enter)).as_deref(),
+            Some("Review auth code now")
+        );
+        assert!(
+            matches!(app.transcript()[0], Entry::User(ref text) if text == "/review auth code")
+        );
+    }
+
+    #[test]
+    fn appends_arguments_when_the_template_has_no_placeholder() {
+        let mut app = App::new().with_commands(vec![command("test", "Run the tests.")]);
+        type_text(&mut app, "/test --all");
+        assert_eq!(
+            app.handle_input(key(Key::Enter)).as_deref(),
+            Some("Run the tests.\n\n--all")
+        );
+    }
+
+    #[test]
+    fn leaves_unknown_slash_text_alone() {
+        let mut app = App::new().with_commands(vec![command("review", "Review")]);
+        type_text(&mut app, "/nope hello");
+        assert_eq!(
+            app.handle_input(key(Key::Enter)).as_deref(),
+            Some("/nope hello")
+        );
+    }
+
+    #[test]
+    fn tab_completes_the_command_name() {
+        let mut app =
+            App::new().with_commands(vec![command("review", "Review"), command("test", "Test")]);
+        type_text(&mut app, "/re");
+        app.handle_input(key(Key::Tab));
+        assert_eq!(app.completions(), Vec::<usize>::new());
+        type_text(&mut app, "auth");
+        assert_eq!(
+            app.handle_input(key(Key::Enter)).as_deref(),
+            Some("Review\n\nauth")
+        );
     }
 }

@@ -1,8 +1,8 @@
 //! The in-process plugin interface.
 //!
 //! A [`Plugin`] is initialized once, receiving a [`PluginApi`] on which it
-//! registers its contributions: event handlers and model providers today, with
-//! tools, commands, and resources added as those subsystems land.
+//! registers its contributions: event handlers, model providers, tools, and
+//! slash commands today, with resources added as those subsystems land.
 
 use std::sync::Arc;
 
@@ -10,6 +10,7 @@ use lupo_ai::Provider;
 use lupo_tools::Tool;
 
 use crate::bus::EventHandler;
+use crate::command::Command;
 
 /// The result of a plugin's [`Plugin::init`].
 pub type PluginResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
@@ -22,6 +23,9 @@ pub(crate) type Providers = Vec<Arc<dyn Provider>>;
 
 /// Tools contributed by a plugin.
 pub(crate) type Tools = Vec<Arc<dyn Tool>>;
+
+/// Slash commands contributed by a plugin.
+pub(crate) type Commands = Vec<Command>;
 
 /// A plugin loaded in-process.
 #[async_trait::async_trait]
@@ -40,6 +44,7 @@ pub struct PluginApi {
     handlers: EventHandlers,
     providers: Providers,
     tools: Tools,
+    commands: Commands,
 }
 
 impl PluginApi {
@@ -70,8 +75,13 @@ impl PluginApi {
         self.tools.push(tool);
     }
 
-    pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Tools) {
-        (self.handlers, self.providers, self.tools)
+    /// Contribute a slash command.
+    pub fn register_command(&mut self, command: Command) {
+        self.commands.push(command);
+    }
+
+    pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Tools, Commands) {
+        (self.handlers, self.providers, self.tools, self.commands)
     }
 }
 

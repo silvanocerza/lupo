@@ -190,3 +190,22 @@ The agent builds the prompt (base/custom + tools + environment) and hands the
 effective prompt for the run. Appending to `system` therefore does not replace
 the base instructions. **Rationale:** `builtin:memory` (and skills later) must
 add context without displacing the base. **Status:** implemented.
+
+### ID-20: Slash commands are prompt templates expanded in the TUI
+A command is a Markdown file loaded from `<config>/commands/*.md` and
+`<project>/.lupo/commands/*.md` (the project winning on a name clash).
+`builtin:commands` registers them with the runtime; the TUI expands `/name args`
+into the body (`$ARGUMENTS`, or the arguments appended when absent) before
+sending, while the transcript keeps the typed text. **Rationale:** expansion
+lives in the UI, so the worker is unchanged and the model just sees a prompt.
+**Status:** implemented.
+
+### ID-21: Skills are model-facing and distinct from commands
+A skill is a directory with `SKILL.md` (Agent Skills spec); a command is a flat
+Markdown prompt template. Skills are advertised to the **model** (name plus
+description, in the system prompt) and loaded on demand through the `skill`
+tool; commands are invoked by the **user** (`/name`). `builtin:skills` also
+registers `/skill:<name>` so the user can load a skill explicitly, and skills
+with `disable-model-invocation` stay out of the model's listing but keep their
+command. **Rationale:** keep the two audiences (user macros vs model
+capabilities) separate. **Status:** implemented.

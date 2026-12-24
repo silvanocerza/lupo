@@ -51,6 +51,7 @@ schemas are strict (`additionalProperties: false`).
 | `grep` | `pattern`, `path?`, `glob?`, `ignore_case?`, `max_results?` | regex; `path:line: text`; skips hidden dirs and `node_modules`/`target`; cap 200 |
 | `find` | `pattern`, `path?`, `max_results?` | glob (`**/*.rs`); sorted relative paths; cap 200 |
 | `bash` | `command`, `timeout_secs?` | `bash -c` / `cmd /C`; combined output; 64 KiB truncation; cancel-aware |
+| `skill` | `name`, `arguments?` | loads a `SKILL.md` body (see `builtin:skills`); read-only |
 
 `find` folds glob search (there is no separate `glob` tool — see
 [decisions.md](decisions.md#id-15-built-in-find-folds-glob)).

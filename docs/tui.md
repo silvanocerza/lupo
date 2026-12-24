@@ -58,6 +58,11 @@ While a **permission prompt** is showing (a tool call needs approval), the next
 key answers it: **y / Enter** allow, **n / Esc** deny. The prompt shows the tool,
 its arguments, and why approval is needed.
 
+Typing `/` at the start of the input opens a **command completion** list of the
+available slash commands; **Up/Down** move the selection, **Tab** completes the
+name, and **Enter** runs it. See `builtin:commands` in
+[plugin-system.md](plugin-system.md).
+
 Mouse capture is enabled while running. Keys and mouse events are read on a
 background thread and forwarded to the async loop.
 

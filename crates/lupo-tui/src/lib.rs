@@ -13,6 +13,19 @@ mod wrap;
 pub use app::App;
 pub use entry::Entry;
 
+/// A slash command contributed by a plugin.
+#[derive(Debug, Clone)]
+pub struct CommandInfo {
+    /// Command name, typed after `/`.
+    pub name: String,
+    /// Short description shown in completion.
+    pub description: String,
+    /// Argument hint such as `[focus]`.
+    pub argument_hint: Option<String>,
+    /// The prompt template; `$ARGUMENTS` is replaced by the typed arguments.
+    pub body: String,
+}
+
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
@@ -27,15 +40,17 @@ use tokio::sync::oneshot;
 ///
 /// Submitted messages are sent on `input`; agent events are read from `events`;
 /// `model` is shown in the status bar; `history` seeds the transcript (for
-/// example when a session is resumed).
+/// example when a session is resumed); `commands` are the available slash
+/// commands.
 pub async fn run(
     input: UnboundedSender<String>,
     mut events: UnboundedReceiver<AgentEvent>,
     mut approvals: UnboundedReceiver<(ApprovalRequest, oneshot::Sender<Approval>)>,
     model: Option<String>,
     history: Vec<Message>,
+    commands: Vec<CommandInfo>,
 ) -> Result<()> {
-    let mut app = App::new();
+    let mut app = App::new().with_commands(commands);
     if let Some(model) = model {
         app = app.with_model(model);
     }

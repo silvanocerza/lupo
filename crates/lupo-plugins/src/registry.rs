@@ -7,6 +7,7 @@ use lupo_ai::Provider;
 use lupo_tools::Tool;
 
 use crate::bus::{EventBus, EventHandler};
+use crate::command::Command;
 use crate::manifest::valid_name;
 use crate::plugin::{Plugin, PluginApi, PluginError};
 
@@ -17,6 +18,7 @@ struct Entry {
     handlers: Vec<Arc<dyn EventHandler>>,
     providers: Vec<Arc<dyn Provider>>,
     tools: Vec<Arc<dyn Tool>>,
+    commands: Vec<Command>,
 }
 
 impl Entry {
@@ -77,13 +79,14 @@ impl PluginRegistry {
                 name: qualified.clone(),
                 message: err.to_string(),
             })?;
-        let (handlers, providers, tools) = api.into_parts();
+        let (handlers, providers, tools, commands) = api.into_parts();
         self.entries.push(Entry {
             name,
             builtin,
             handlers,
             providers,
             tools,
+            commands,
         });
         Ok(())
     }
@@ -127,6 +130,12 @@ impl PluginRegistry {
     /// Tools from enabled plugins, in load order.
     pub fn tools(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
         self.enabled_entries().flat_map(|entry| entry.tools.iter())
+    }
+
+    /// Slash commands from enabled plugins, in load order.
+    pub fn commands(&self) -> impl Iterator<Item = &Command> {
+        self.enabled_entries()
+            .flat_map(|entry| entry.commands.iter())
     }
 
     /// Build an event bus subscribed with every enabled plugin's handlers.
