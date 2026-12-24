@@ -304,3 +304,13 @@ Four capabilities sit on top of ID-25:
 init, so it blocks session startup; deferring it is tracked in
 [roadmap.md](roadmap.md). Client ID Metadata Documents are not supported (they
 need a hosted client-id URL), so dynamic registration is used instead.
+
+### ID-27: Web tools are fetch-first, search when configured
+`builtin:web` contributes two tools. `web_fetch` always ships (unless
+`[web].enabled = false`): it fetches an http(s) URL, converts HTML to plain text
+and caps the result, which is enough for reading docs. `web_search` has no
+built-in provider, so it is only registered when `[web.search]` names one
+(Brave or a SearXNG instance) — a tool that always fails is worse than no tool.
+Both are treated as read-only by `builtin:permissions`. **Rationale:** searching
+needs a keyed third-party API, but fetching does not, so fetch works out of the
+box. **Status:** implemented.

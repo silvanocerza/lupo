@@ -48,7 +48,7 @@ Each is a disableable plugin. Ordered as I would build them:
 | 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions; **deferred** until the TUI-extensibility work (a subagent needs a visible run) |
 | 5.7 | `builtin:plan` | plan mode + `ExitPlanMode`; **deferred** until the TUI-extensibility work (plan mode needs an approval/plan surface) |
 | 5.8 | **done** `builtin:mcp` | stdio + streamable HTTP; dual-era (`2026-07-28` + legacy `initialize`); tools, resource/prompt facades, subscriptions, reconnection, and OAuth — see [mcp.md](mcp.md) |
-| 5.9 | `builtin:web` | WebFetch / WebSearch |
+| 5.9 | **done** `builtin:web` | `web_fetch` (HTML→text) and `web_search` (Brave or SearXNG, when configured) |
 | 5.10 | `builtin:claude-compat` | load Claude `.claude/settings.json` hooks, skills, commands, agents, `.mcp.json`, `CLAUDE.md` |
 | 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |
 

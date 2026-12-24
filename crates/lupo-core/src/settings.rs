@@ -36,6 +36,54 @@ pub struct Settings {
     pub permissions: Permissions,
     /// MCP servers exposed through `builtin:mcp`.
     pub mcp: Mcp,
+    /// Web fetch/search configuration for `builtin:web`.
+    pub web: Web,
+}
+
+/// Web access for `builtin:web`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Web {
+    /// Set `false` to disable `web_fetch` (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Search configuration; absent disables `web_search`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub search: Option<WebSearch>,
+}
+
+impl Web {
+    /// Whether `web_fetch` is enabled (default true).
+    pub fn fetch_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+}
+
+/// `web_search` configuration.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WebSearch {
+    /// The search provider.
+    pub provider: WebProvider,
+    /// Override the provider's default endpoint.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+    /// API key, literal or `$VAR`/`${VAR}`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+    /// Results to request (default 5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub results: Option<u32>,
+}
+
+/// A supported search provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WebProvider {
+    /// The Brave Search API.
+    Brave,
+    /// A SearXNG instance exposing the JSON API.
+    Searxng,
 }
 
 /// MCP (Model Context Protocol) servers.

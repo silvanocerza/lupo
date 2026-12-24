@@ -9,7 +9,7 @@ use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
     CommandsPlugin, Discovery, HooksPlugin, McpPlugin, MemoryPlugin, PermissionsPlugin,
-    PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore,
+    PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore, WebPlugin,
 };
 use lupo_store::Store;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -319,7 +319,7 @@ async fn load_plugins(
         command_roots.push(root.join(".lupo").join("commands"));
         skill_roots.push(root.join(".lupo").join("skills"));
     }
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 7] = [
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 8] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
         (
             "memory",
@@ -330,6 +330,7 @@ async fn load_plugins(
         ),
         ("commands", Arc::new(CommandsPlugin::new(command_roots))),
         ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
+        ("web", Arc::new(WebPlugin::new(settings.web.clone()))),
         (
             "mcp",
             Arc::new(McpPlugin::new(

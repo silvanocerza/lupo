@@ -103,7 +103,10 @@ fn decide(config: &Permissions, tool: &str, arguments: &Value) -> Verdict {
 }
 
 fn mode_default(mode: PermissionMode, tool: &str) -> Verdict {
-    let read_only = matches!(tool, "read" | "ls" | "grep" | "find" | "skill");
+    let read_only = matches!(
+        tool,
+        "read" | "ls" | "grep" | "find" | "skill" | "web_fetch" | "web_search"
+    );
     let edits = matches!(tool, "write" | "edit");
     match mode {
         PermissionMode::Bypass => Verdict::Allow,

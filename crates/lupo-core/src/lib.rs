@@ -17,7 +17,7 @@ pub use model::{Model, ThinkingLevel};
 pub use paths::Paths;
 pub use settings::{
     HookConfig, Mcp, McpAuth, McpExposure, McpServer, PermissionMode, Permissions, Plugins,
-    ProviderConfig, Settings, SettingsError,
+    ProviderConfig, Settings, SettingsError, Web, WebProvider, WebSearch,
 };
 pub use substitution::{split_arguments, substitute};
 pub use tool::ToolDefinition;

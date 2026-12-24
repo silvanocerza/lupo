@@ -27,6 +27,7 @@ mod rpc;
 mod skill;
 mod skills;
 mod trust;
+mod web;
 
 pub use agent::{Agent, AgentError, load_agent_file, load_agents};
 pub use bus::{Decision, EventBus, EventHandler};
@@ -48,3 +49,4 @@ pub use rpc::{Connection, Incoming};
 pub use skill::{SKILL_FILE, Skill, SkillError, load_skill_file, load_skills};
 pub use skills::SkillsPlugin;
 pub use trust::{TrustError, TrustStore};
+pub use web::WebPlugin;

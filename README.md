@@ -82,6 +82,14 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # auth = "auto"                  # auto | oauth | none (OAuth on 401)
 # client_id = "..."            # skip dynamic client registration
 # scopes = ["files:read"]
+
+# Optional: web tools. web_fetch is always on; web_search needs a provider.
+# [web]
+# enabled = true
+# [web.search]
+# provider = "brave"             # brave | searxng
+# api_key = "${BRAVE_API_KEY}"
+# results = 5
 ```
 
 `model` is `provider/model`; the provider name is the part before the first
