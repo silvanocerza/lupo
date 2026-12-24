@@ -47,10 +47,18 @@ Each is a disableable plugin. Ordered as I would build them:
 | 5.5 | `builtin:todo` | a task-list tool; **deferred** — only worth shipping once the list has a persistent UI surface (see [decisions.md](decisions.md#id-24-the-todo-list-is-deferred-until-it-can-be-shown)) |
 | 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions; **deferred** until the TUI-extensibility work (a subagent needs a visible run) |
 | 5.7 | `builtin:plan` | plan mode + `ExitPlanMode`; **deferred** until the TUI-extensibility work (plan mode needs an approval/plan surface) |
-| 5.8 | **done** `builtin:mcp` | MCP over stdio and streamable HTTP; dual-era (modern `2026-07-28` + legacy `initialize`); tools as `mcp__<server>__<tool>` with a per-server exposure |
+| 5.8 | **done** `builtin:mcp` | stdio + streamable HTTP; dual-era (`2026-07-28` + legacy `initialize`); tools, resource/prompt facades, subscriptions, reconnection, and OAuth — see [mcp.md](mcp.md) |
 | 5.9 | `builtin:web` | WebFetch / WebSearch |
 | 5.10 | `builtin:claude-compat` | load Claude `.claude/settings.json` hooks, skills, commands, agents, `.mcp.json`, `CLAUDE.md` |
 | 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |
+
+## Known issues
+
+- **MCP OAuth blocks startup.** Connecting to an HTTP server that needs
+  authorization runs the whole browser flow *during plugin init*, so the session
+  cannot start until the user finishes it. It should be deferred: start the
+  session, then authorize lazily when a call first returns `401` (or run it in
+  the background) with the TUI showing progress. Deferred to a future iteration.
 
 ## Phase 6 — Interfaces and distribution — Not started
 

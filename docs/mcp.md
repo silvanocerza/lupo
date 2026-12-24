@@ -1,8 +1,8 @@
 # MCP (Model Context Protocol)
 
 `builtin:mcp` connects Lupo to [MCP](https://modelcontextprotocol.io) servers and
-exposes their tools to the model. It is a built-in plugin, so it can be disabled
-like any other (see [plugin-system.md](plugin-system.md)).
+exposes their abilities to the model. It is a built-in plugin, so it can be
+disabled like any other (see [plugin-system.md](plugin-system.md)).
 
 ## Configure a server
 
@@ -47,6 +47,79 @@ default until those surfaces exist.
 MCP tools follow the normal permission rules (`builtin:permissions`); under the
 default mode they ask before running.
 
+## Resources and prompts
+
+MCP resources and prompts are **application-driven**, and Lupo has no UI
+contribution path yet, so each server also gets two facade tools:
+
+- **`mcp__<server>__resources`** — `{ "action": "list" | "templates" | "read", "uri"? }`.
+  A `read` is cached and subscribes to that URI for update notifications.
+- **`mcp__<server>__prompts`** — `{ "action": "list" | "get", "name"?, "arguments"? }`.
+
+A resource picker and prompt slash commands will replace these once the TUI can
+host plugin contributions (see [roadmap.md](roadmap.md)).
+
+## Subscriptions and notifications
+
+After connecting, Lupo opens `subscriptions/listen` and reacts to what the server
+pushes:
+
+| Notification | Effect |
+|---|---|
+| `notifications/tools/list_changed` | re-lists the tools and reconciles the live registry |
+| `notifications/prompts/list_changed` | drops the prompt caches |
+| `notifications/resources/list_changed` | drops the resource lists |
+| `notifications/resources/updated` | drops that resource's cached contents |
+
+Notifications are correlated by `_meta["io.modelcontextprotocol/subscriptionId"]`.
+Reading a resource widens the filter and re-opens the stream (the old one is
+cancelled on stdio; on HTTP it may linger until the server closes it).
+
+## Reconnection
+
+If a transport drops, Lupo backs off (1s…32s), reconnects, re-negotiates, refreshes
+the tools, and re-opens the subscription. After five consecutive failures it logs
+and gives up; the affected tools then report that the server is not running.
+
+## Authorization (HTTP)
+
+An HTTP server that answers `401` is authorized with OAuth 2.1:
+
+1. `WWW-Authenticate: Bearer` gives the protected-resource metadata URL
+   (RFC 9728), which names the authorization server.
+2. The authorization server's metadata is read from
+   `/.well-known/oauth-authorization-server` (RFC 8414) or the OIDC
+   `/.well-known/openid-configuration`.
+3. A client is registered: a configured `client_id`, or **Dynamic Client
+   Registration**. Client ID Metadata Documents are the spec's preferred
+   mechanism but need a hosted client-id URL, which Lupo does not have.
+4. The browser opens with a PKCE (S256) authorization request on a loopback
+   redirect; `state` and `iss` are validated.
+5. The code is exchanged for tokens, which are stored at
+   `<config>/mcp-oauth/<server>.json` (mode `0600`). Token values are never
+   logged.
+
+Relevant settings:
+
+```toml
+[mcp.servers.remote]
+url = "https://example.com/mcp"
+auth = "auto"            # auto (default) | oauth | none
+client_id = "…"          # skip dynamic registration
+scopes = ["files:read"]  # blank = the challenge or scopes_supported
+```
+
+`auth = "auto"` authorizes on the first `401`; `"oauth"` authorizes before the
+first request; `"none"` never authorizes. A `401` refreshes the token when a
+refresh token exists, otherwise it runs the flow; a `403` with
+`error="insufficient_scope"` re-authorizes asking for the challenged scopes plus
+the ones already granted.
+
+> **Known limitation:** authorization runs **during plugin init**, so a server
+> that needs it blocks the session from starting until the browser flow
+> completes. Deferring it (lazily on first `401`, or in the background) is tracked
+> in [roadmap.md](roadmap.md).
+
 ## Protocol
 
 Lupo is a **dual-era** client:
@@ -66,7 +139,8 @@ Lupo probes with `server/discover` first:
 | `UnsupportedProtocolVersionError` (`-32022`) | modern — reported, **no** fallback |
 | any other error, or a 10-second timeout | legacy — run `initialize` |
 
-The fallback is never keyed to one error code, per the specification.
+Since Lupo declares no client capabilities, a server may not ask for input via
+MRTR; an `input_required` result surfaces as an error.
 
 ## Troubleshooting
 
@@ -76,5 +150,6 @@ rather than failing startup. Warnings go to the rolling log file (see
 
 ## Not implemented
 
-MCP `resources`, `prompts`, notifications, reconnection, and OAuth are not
-handled yet.
+MCP `resources`/`prompts` have no UI surface (only the facade tools), `deferred`
+and `codemode` exposures load nothing, and MCP `roots`/`sampling` are not offered
+(both are deprecated in `2026-07-28`).

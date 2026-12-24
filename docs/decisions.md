@@ -274,5 +274,33 @@ is not modern. Per the spec an `UnsupportedProtocolVersionError` (`-32022`) does
 A server that fails to connect or list its tools is skipped with a warning
 instead of failing startup. **Rationale:** MCP is a tool source, so the plugin
 system is the right host; dual-era support keeps Lupo working with today's
-mostly-legacy servers. **Status:** implemented; MCP `resources`, `prompts`,
-reconnection, and OAuth are not yet handled.
+mostly-legacy servers. **Status:** implemented. Resources, prompts,
+subscriptions, reconnection, and OAuth are covered by ID-26.
+
+### ID-26: MCP resources, prompts, subscriptions, reconnection, and OAuth
+Four capabilities sit on top of ID-25:
+
+- **Resources and prompts** are application-driven, and Lupo has no UI
+  contribution path, so each server gets two facade tools
+  (`mcp__<server>__resources`, `mcp__<server>__prompts`) with an `action`
+  parameter. Reads are cached and subscribe on demand. A resource picker and
+  prompt slash commands wait for UI extensibility (as with ID-24).
+- **Subscriptions**: Lupo opens `subscriptions/listen` (the 2026-07-28
+  replacement for `resources/subscribe`) and reacts to `tools/list_changed`
+  (reconciling the live registry, per ID-25's live registry), the prompts and
+  resources list changes, and `resources/updated`. Notifications are correlated
+  by `_meta[io.modelcontextprotocol/subscriptionId]`.
+- **Reconnection** is lazy: a dropped transport is retried with exponential
+  backoff (1s…32s, giving up after five failures); tools hold a `Weak<Server>`
+  so they always use the current connection.
+- **OAuth 2.1**: a `401` triggers protected-resource metadata (RFC 9728) →
+  authorization-server metadata (RFC 8414 or OIDC) → client registration
+  (configured `client_id`, else Dynamic Client Registration) → PKCE S256 with a
+  loopback redirect → token exchange, with refresh and `403 insufficient_scope`
+  step-up. Tokens live at `<config>/mcp-oauth/<server>.json` (0600).
+
+**Rationale:** a client that only does tools is not usable against real servers.
+**Status:** implemented. **Known limitation:** authorization runs during plugin
+init, so it blocks session startup; deferring it is tracked in
+[roadmap.md](roadmap.md). Client ID Metadata Documents are not supported (they
+need a hosted client-id URL), so dynamic registration is used instead.

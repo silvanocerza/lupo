@@ -79,6 +79,9 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # [mcp.servers.remote]           # streamable HTTP transport
 # url = "https://example.com/mcp"
 # headers = { Authorization = "Bearer ${TOKEN}" }   # ${VAR} expands from the environment
+# auth = "auto"                  # auto | oauth | none (OAuth on 401)
+# client_id = "..."            # skip dynamic client registration
+# scopes = ["files:read"]
 ```
 
 `model` is `provider/model`; the provider name is the part before the first
