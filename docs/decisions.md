@@ -211,6 +211,15 @@ with `disable-model-invocation` stay out of the model's listing but keep their
 command. **Rationale:** keep the two audiences (user macros vs model
 capabilities) separate. **Status:** implemented.
 
+### ID-22: Local commands run in the UI without a model call
+A command is either a **prompt** (expanded into a message and sent) or
+**local** (handled by the UI). `/quit` and `/compact` are local: the TUI
+always provides them and returns nothing to the worker. Plugin commands are
+prompt templates, appended after the local ones, so a plugin cannot take over a
+reserved name. **Rationale:** some commands must not spend a turn, and the UI
+already owns the transcript. **Status:** implemented; `compact` currently
+reports that compaction is not available yet.
+
 ### ID-23: Argument substitution follows Claude Code
 Commands and skills share one substitution engine
 (`lupo_core::substitution`): `$ARGUMENTS` (the arguments as typed),
@@ -225,11 +234,45 @@ arguments to skills instead, a genuine divergence we do not follow.
 **Status:** implemented; `${CLAUDE_*}` variables, `` !`<command>` `` injection,
 and `@file` references are not yet supported.
 
-### ID-22: Local commands run in the UI without a model call
-A command is either a **prompt** (expanded into a message and sent) or
-**local** (handled by the UI). `/quit` and `/compact` are local: the TUI
-always provides them and returns nothing to the worker. Plugin commands are
-prompt templates, appended after the local ones, so a plugin cannot take over a
-reserved name. **Rationale:** some commands must not spend a turn, and the UI
-already owns the transcript. **Status:** implemented; `compact` currently
-reports that compaction is not available yet.
+### ID-24: The todo list is deferred until it can be shown
+A task-list tool is worth having for multi-step work, but only if the list is
+**visible** and **stateful**; a tool that returns a checklist into a collapsed
+tool result adds schema tokens and a tool slot for no user-visible gain. So
+`builtin:todo` is **not shipped**. The design to keep when it returns:
+
+- **A persistent UI surface.** The list belongs in its own region (a panel or a
+  status-bar section), not in a collapsed `Entry::Tool` result. This needs a UI
+  contribution path (see [tui.md](tui.md#ui-extensibility)); until that exists
+  the tool has no payoff.
+- **State that outlives the call.** The model sends the whole list each time
+  (Claude Code's `TodoWrite` shape). Re-inject the current list into context on
+  each turn — or after N tool calls without an update — so the model actually
+  tracks it instead of fire-and-forget.
+- **`activeForm` is load-bearing, or it goes.** Claude's schema carries a
+  present-continuous form per task; a real implementation must *use* it (render
+  it for the in-progress line) rather than declare it and drop it.
+- **Guidance is not duplicated.** The steering paragraph ("send the full list on
+  every change…") overlaps `builtin:memory`'s context files; ship it once.
+
+**Rationale:** ship the feature when it is useful, not merely when it is
+possible. **Status:** deferred — nothing is registered.
+
+### ID-25: MCP servers are tool sources, and Lupo is a dual-era client
+`builtin:mcp` connects to each server under `[mcp.servers.<name>]` — stdio via
+`command`/`args`/`env`, or streamable HTTP via `url`/`headers` — and registers
+one tool per remote tool, named `mcp__<server>__<tool>` (Claude Code's
+convention). A server's `exposure` maps onto the tool `Exposure`
+(`direct`/`deferred`/`codemode`/`hidden`).
+
+Lupo speaks the **modern** protocol (`2026-07-28`). There is no handshake: every
+request carries `_meta["io.modelcontextprotocol/protocolVersion"]` plus
+`clientInfo`/`clientCapabilities`, and HTTP sets the matching
+`MCP-Protocol-Version` header. Lupo probes with `server/discover` first and falls
+back to the legacy `initialize` handshake (version `2025-06-18`) when the server
+is not modern. Per the spec an `UnsupportedProtocolVersionError` (`-32022`) does
+**not** trigger that fallback, and the fallback is never keyed to one error code.
+A server that fails to connect or list its tools is skipped with a warning
+instead of failing startup. **Rationale:** MCP is a tool source, so the plugin
+system is the right host; dual-era support keeps Lupo working with today's
+mostly-legacy servers. **Status:** implemented; MCP `resources`, `prompts`,
+reconnection, and OAuth are not yet handled.

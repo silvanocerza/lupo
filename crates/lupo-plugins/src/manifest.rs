@@ -8,7 +8,7 @@
 //! Parsing is strict: unknown fields are rejected so typos surface early.
 
 use std::collections::BTreeMap;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use lupo_core::ProviderConfig;
 use serde::{Deserialize, Serialize};
@@ -154,6 +154,9 @@ pub struct CommandSpec {
     /// Extra environment variables.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// Working directory for the process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<PathBuf>,
 }
 
 /// Errors from reading or validating a manifest.

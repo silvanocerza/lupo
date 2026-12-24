@@ -44,10 +44,10 @@ Each is a disableable plugin. Ordered as I would build them:
 | 5.2 | **done** `builtin:memory` | `AGENTS.md` context files appended to the system prompt (`CLAUDE.md` is left to `builtin:claude-compat`) |
 | 5.3 | **done** `builtin:commands` | Markdown prompt templates as `/slash` commands; completion popup + `$ARGUMENTS` expansion in the TUI |
 | 5.4 | **done** `builtin:skills` | `SKILL.md` skills advertised in the system prompt, loaded on demand via the `skill` tool, plus `/skill:<name>` |
-| 5.5 | `builtin:todo` | task-list tool + rendering |
-| 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions |
-| 5.7 | `builtin:plan` | plan mode + `ExitPlanMode` |
-| 5.8 | `builtin:mcp` | MCP stdio + HTTP servers; tool exposure (`direct`/`deferred`/`codemode`/`hidden`) |
+| 5.5 | `builtin:todo` | a task-list tool; **deferred** — only worth shipping once the list has a persistent UI surface (see [decisions.md](decisions.md#id-24-the-todo-list-is-deferred-until-it-can-be-shown)) |
+| 5.6 | `builtin:subagents` | `Task` tool + agent definitions; child sessions; **deferred** until the TUI-extensibility work (a subagent needs a visible run) |
+| 5.7 | `builtin:plan` | plan mode + `ExitPlanMode`; **deferred** until the TUI-extensibility work (plan mode needs an approval/plan surface) |
+| 5.8 | **done** `builtin:mcp` | MCP over stdio and streamable HTTP; dual-era (modern `2026-07-28` + legacy `initialize`); tools as `mcp__<server>__<tool>` with a per-server exposure |
 | 5.9 | `builtin:web` | WebFetch / WebSearch |
 | 5.10 | `builtin:claude-compat` | load Claude `.claude/settings.json` hooks, skills, commands, agents, `.mcp.json`, `CLAUDE.md` |
 | 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |

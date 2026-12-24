@@ -195,6 +195,7 @@ timeouts, non-zero exits, and non-2xx responses **block** the operation.
 | `builtin:memory` | `AGENTS.md` context files appended to the system prompt |
 | `builtin:commands` | Markdown prompt templates as `/slash` commands (project + user); `$ARGUMENTS`/`$N`/`$name` substitution |
 | `builtin:skills` | `SKILL.md` skills: system-prompt listing, a `skill` tool, and `/skill:<name>` |
+| `builtin:mcp` | MCP servers (stdio + streamable HTTP) exposed as `mcp__<server>__<tool>` tools — see [mcp.md](mcp.md) |
 | `builtin:permissions` | allow/ask/deny rules + mode over `beforeToolCall`; `ask` prompts in the TUI |
 | `builtin:hooks` | external command/HTTP hooks from settings |
 

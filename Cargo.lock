@@ -1327,6 +1327,7 @@ dependencies = [
  "lupo-ai",
  "lupo-core",
  "lupo-plugins",
+ "lupo-tools",
  "serde_json",
  "thiserror 2.0.19",
  "tokio",

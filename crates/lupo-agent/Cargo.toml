@@ -9,6 +9,7 @@ description = "Agent loop, context assembly, and tool dispatch for Lupo."
 lupo-core = { path = "../lupo-core" }
 lupo-ai = { path = "../lupo-ai" }
 lupo-plugins = { path = "../lupo-plugins" }
+lupo-tools = { path = "../lupo-tools" }
 async-trait = { workspace = true }
 futures = { workspace = true }
 serde_json = { workspace = true }

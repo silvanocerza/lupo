@@ -34,6 +34,61 @@ pub struct Settings {
     pub hooks: Vec<HookConfig>,
     /// Permission rules and mode.
     pub permissions: Permissions,
+    /// MCP servers exposed through `builtin:mcp`.
+    pub mcp: Mcp,
+}
+
+/// MCP (Model Context Protocol) servers.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Mcp {
+    /// Servers keyed by name.
+    pub servers: BTreeMap<String, McpServer>,
+}
+
+/// One MCP server: stdio when `command` is set, HTTP when `url` is set.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct McpServer {
+    /// Executable to run (stdio transport).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub command: Option<String>,
+    /// Arguments for `command`.
+    pub args: Vec<String>,
+    /// Extra environment variables for `command`.
+    pub env: BTreeMap<String, String>,
+    /// Server URL (HTTP transport).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    /// Extra HTTP headers.
+    pub headers: BTreeMap<String, String>,
+    /// How the server's tools are exposed to the model.
+    pub exposure: McpExposure,
+    /// Whether to connect at startup (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+}
+
+impl McpServer {
+    /// Whether the server is enabled and exactly one transport is configured.
+    pub fn is_enabled(&self) -> bool {
+        self.enabled.unwrap_or(true) && self.command.is_some() != self.url.is_some()
+    }
+}
+
+/// How an MCP server's tools reach the model.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpExposure {
+    /// Declared to the model and directly callable.
+    #[default]
+    Direct,
+    /// Hidden until a search tool loads it.
+    Deferred,
+    /// Callable only from codemode scripts.
+    Codemode,
+    /// Registered but unreachable.
+    Hidden,
 }
 
 /// How tool calls are permitted when no rule matches.
@@ -190,6 +245,25 @@ mod tests {
     fn ignores_unknown_fields() {
         let settings = Settings::from_toml_str("future_key = 1\n").unwrap();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn parses_mcp_servers() {
+        let settings = Settings::from_toml_str(
+            "[mcp.servers.files]\ncommand = \"npx\"\nargs = [\"-y\", \"srv\"]\nexposure = \"deferred\"\n\n[mcp.servers.remote]\nurl = \"https://example.com/mcp\"\n",
+        )
+        .unwrap();
+        let files = &settings.mcp.servers["files"];
+        assert!(files.is_enabled());
+        assert_eq!(files.args.len(), 2);
+        assert_eq!(files.exposure, McpExposure::Deferred);
+        assert!(settings.mcp.servers["remote"].is_enabled());
+    }
+
+    #[test]
+    fn mcp_servers_need_exactly_one_transport() {
+        let settings = Settings::from_toml_str("[mcp.servers.bad]\nargs = []\n").unwrap();
+        assert!(!settings.mcp.servers["bad"].is_enabled());
     }
 
     #[test]

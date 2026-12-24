@@ -7,7 +7,7 @@
 use std::sync::Arc;
 
 use lupo_ai::Provider;
-use lupo_tools::Tool;
+use lupo_tools::{Tool, ToolRegistry};
 
 use crate::bus::EventHandler;
 use crate::command::Command;
@@ -20,9 +20,6 @@ pub(crate) type EventHandlers = Vec<Arc<dyn EventHandler>>;
 
 /// Providers contributed by a plugin.
 pub(crate) type Providers = Vec<Arc<dyn Provider>>;
-
-/// Tools contributed by a plugin.
-pub(crate) type Tools = Vec<Arc<dyn Tool>>;
 
 /// Slash commands contributed by a plugin.
 pub(crate) type Commands = Vec<Command>;
@@ -38,26 +35,39 @@ pub trait Plugin: Send + Sync {
 }
 
 /// The registration surface handed to a [`Plugin`].
-#[derive(Default)]
 pub struct PluginApi {
     name: String,
+    owner: String,
+    tools: Arc<ToolRegistry>,
     handlers: EventHandlers,
     providers: Providers,
-    tools: Tools,
     commands: Commands,
 }
 
 impl PluginApi {
-    pub(crate) fn new(name: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        name: impl Into<String>,
+        owner: impl Into<String>,
+        tools: Arc<ToolRegistry>,
+    ) -> Self {
         Self {
             name: name.into(),
-            ..Self::default()
+            owner: owner.into(),
+            tools,
+            handlers: Vec::new(),
+            providers: Vec::new(),
+            commands: Vec::new(),
         }
     }
 
     /// The plugin's unqualified name.
     pub fn name(&self) -> &str {
         &self.name
+    }
+
+    /// The session's live tool registry, for tools registered now or later.
+    pub fn tools(&self) -> Arc<ToolRegistry> {
+        self.tools.clone()
     }
 
     /// Subscribe to lifecycle and custom events.
@@ -71,8 +81,11 @@ impl PluginApi {
     }
 
     /// Contribute a tool.
+    ///
+    /// The registry is live, so a plugin may call this at init **or** later —
+    /// this is how an MCP server adds tools on `tools/list_changed`.
     pub fn register_tool(&mut self, tool: Arc<dyn Tool>) {
-        self.tools.push(tool);
+        self.tools.register_owned(&self.owner, tool);
     }
 
     /// Contribute a slash command.
@@ -80,8 +93,8 @@ impl PluginApi {
         self.commands.push(command);
     }
 
-    pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Tools, Commands) {
-        (self.handlers, self.providers, self.tools, self.commands)
+    pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Commands) {
+        (self.handlers, self.providers, self.commands)
     }
 }
 

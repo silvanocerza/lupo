@@ -268,12 +268,16 @@ mod tests {
 
     #[tokio::test]
     async fn asks_for_an_unmatched_call() {
-        let mut api = PluginApi::new("permissions");
+        let mut api = PluginApi::new(
+            "permissions",
+            "builtin:permissions",
+            std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+        );
         PermissionsPlugin::new(Permissions::default())
             .init(&mut api)
             .await
             .unwrap();
-        let (handlers, _, _, _) = api.into_parts();
+        let (handlers, _, _) = api.into_parts();
         let handler = handlers.into_iter().next().unwrap();
 
         let mut event = Event::BeforeToolCall(crate::event::BeforeToolCall {
@@ -289,12 +293,16 @@ mod tests {
 
     #[tokio::test]
     async fn blocks_a_denied_call() {
-        let mut api = PluginApi::new("permissions");
+        let mut api = PluginApi::new(
+            "permissions",
+            "builtin:permissions",
+            std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+        );
         PermissionsPlugin::new(config(PermissionMode::Bypass, &[], &[], &["bash"]))
             .init(&mut api)
             .await
             .unwrap();
-        let (handlers, _, _, _) = api.into_parts();
+        let (handlers, _, _) = api.into_parts();
         let handler = handlers.into_iter().next().unwrap();
 
         let mut event = Event::BeforeToolCall(crate::event::BeforeToolCall {

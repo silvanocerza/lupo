@@ -61,13 +61,17 @@ mod tests {
         std::fs::write(project.join("review.md"), "project review").unwrap();
         std::fs::write(project.join("test.md"), "run the tests").unwrap();
 
-        let mut api = PluginApi::new("commands");
+        let mut api = PluginApi::new(
+            "commands",
+            "builtin:commands",
+            std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+        );
         CommandsPlugin::new(vec![user, project])
             .init(&mut api)
             .await
             .unwrap();
 
-        let (_, _, _, commands) = api.into_parts();
+        let (_, _, commands) = api.into_parts();
         let names: Vec<&str> = commands
             .iter()
             .map(|command| command.name.as_str())
@@ -78,12 +82,16 @@ mod tests {
 
     #[tokio::test]
     async fn missing_roots_are_ignored() {
-        let mut api = PluginApi::new("commands");
+        let mut api = PluginApi::new(
+            "commands",
+            "builtin:commands",
+            std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+        );
         CommandsPlugin::new(vec![PathBuf::from("/does/not/exist")])
             .init(&mut api)
             .await
             .unwrap();
-        let (_, _, _, commands) = api.into_parts();
+        let (_, _, commands) = api.into_parts();
         assert!(commands.is_empty());
     }
 }

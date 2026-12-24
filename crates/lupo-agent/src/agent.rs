@@ -15,6 +15,7 @@ use lupo_core::{
     AssistantMessage, ContentBlock, Message, Model, ThinkingLevel, ToolCall, ToolDefinition,
     ToolResultMessage, now_millis,
 };
+use lupo_tools::ToolRegistry;
 use tokio_util::sync::CancellationToken;
 
 use lupo_plugins::event::{
@@ -48,6 +49,7 @@ pub struct Agent {
     effective_system: Option<String>,
     cwd: PathBuf,
     tools: Vec<ToolDefinition>,
+    catalog: Option<Arc<ToolRegistry>>,
     messages: Vec<Message>,
     steering: VecDeque<Message>,
     follow_up: VecDeque<Message>,
@@ -71,6 +73,7 @@ impl Agent {
             effective_system: None,
             cwd: std::env::current_dir().unwrap_or_default(),
             tools: Vec::new(),
+            catalog: None,
             messages: Vec::new(),
             steering: VecDeque::new(),
             follow_up: VecDeque::new(),
@@ -111,6 +114,20 @@ impl Agent {
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
         self.tools = tools;
         self
+    }
+
+    /// Advertise tools from a live registry, re-read on every turn.
+    pub fn with_registry(mut self, registry: Arc<ToolRegistry>) -> Self {
+        self.catalog = Some(registry);
+        self
+    }
+
+    /// The tool definitions to advertise right now.
+    fn definitions(&self) -> Vec<ToolDefinition> {
+        match &self.catalog {
+            Some(registry) => registry.definitions(),
+            None => self.tools.clone(),
+        }
     }
 
     /// Set the reasoning effort.
@@ -223,9 +240,10 @@ impl Agent {
 
         {
             // Build the prompt, then let handlers append to (or rewrite) it.
+            let tools = self.definitions();
             let built = prompt::build(&prompt::PromptContext {
                 cwd: &self.cwd,
-                tools: &self.tools,
+                tools: &tools,
                 custom: self.system.as_deref(),
                 append: self.append_system.as_deref(),
             });
@@ -388,10 +406,11 @@ impl Agent {
     }
 
     fn request(&self, messages: Vec<Message>) -> ChatRequest {
+        let tools = self.definitions();
         let system = self.effective_system.clone().unwrap_or_else(|| {
             prompt::build(&prompt::PromptContext {
                 cwd: &self.cwd,
-                tools: &self.tools,
+                tools: &tools,
                 custom: self.system.as_deref(),
                 append: self.append_system.as_deref(),
             })
@@ -400,7 +419,7 @@ impl Agent {
             model: self.model.clone(),
             system: Some(system),
             messages,
-            tools: self.tools.clone(),
+            tools,
             thinking_level: self.thinking_level,
             max_tokens: self.max_tokens,
             temperature: self.temperature,

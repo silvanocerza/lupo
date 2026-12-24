@@ -208,7 +208,11 @@ mod tests {
     }
 
     async fn plugin(root: &std::path::Path) -> PluginApi {
-        let mut api = PluginApi::new("skills");
+        let mut api = PluginApi::new(
+            "skills",
+            "builtin:skills",
+            Arc::new(lupo_tools::ToolRegistry::new()),
+        );
         SkillsPlugin::new(vec![root.to_path_buf()])
             .init(&mut api)
             .await
@@ -228,12 +232,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_skill(dir.path(), "pdf", "Work with PDFs", "Use pdfplumber.");
         let api = plugin(dir.path()).await;
-        let (handlers, _, tools, commands) = api.into_parts();
+        let tools = api.tools();
+        let (handlers, _, commands) = api.into_parts();
 
         let names: Vec<&str> = commands.iter().map(|c| c.name.as_str()).collect();
         assert_eq!(names, ["skill:pdf"]);
 
-        let tool = tools.first().unwrap();
+        let tool = tools.get("skill").unwrap();
         let result = tool
             .execute(&json!({ "name": "pdf" }), &ToolContext::new("."))
             .await;
@@ -268,7 +273,7 @@ mod tests {
         .unwrap();
 
         let api = plugin(dir.path()).await;
-        let (handlers, _, _, commands) = api.into_parts();
+        let (handlers, _, commands) = api.into_parts();
         assert!(commands.iter().any(|c| c.name == "skill:secret"));
 
         let handler = handlers.first().unwrap();
@@ -285,8 +290,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         write_skill(dir.path(), "fix", "Fix things", "Fix $0 in $1.");
         let api = plugin(dir.path()).await;
-        let (_, _, tools, _) = api.into_parts();
-        let tool = tools.first().unwrap();
+        let tools = api.tools();
+        let tool = tools.get("skill").unwrap();
 
         let result = tool
             .execute(

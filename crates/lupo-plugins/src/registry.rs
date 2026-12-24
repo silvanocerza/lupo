@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use lupo_ai::Provider;
-use lupo_tools::Tool;
+use lupo_tools::ToolRegistry;
 
 use crate::bus::{EventBus, EventHandler};
 use crate::command::Command;
@@ -17,7 +17,6 @@ struct Entry {
     builtin: bool,
     handlers: Vec<Arc<dyn EventHandler>>,
     providers: Vec<Arc<dyn Provider>>,
-    tools: Vec<Arc<dyn Tool>>,
     commands: Vec<Command>,
 }
 
@@ -33,10 +32,21 @@ impl Entry {
 }
 
 /// Holds plugins in load order and resolves which contributions are active.
-#[derive(Default)]
 pub struct PluginRegistry {
     entries: Vec<Entry>,
     disabled: BTreeSet<String>,
+    /// The session's live tool registry; every plugin registers into it.
+    tools: Arc<ToolRegistry>,
+}
+
+impl Default for PluginRegistry {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+            disabled: BTreeSet::new(),
+            tools: Arc::new(ToolRegistry::new()),
+        }
+    }
 }
 
 impl PluginRegistry {
@@ -71,7 +81,7 @@ impl PluginRegistry {
             return Err(PluginError::Duplicate(qualified));
         }
 
-        let mut api = PluginApi::new(&name);
+        let mut api = PluginApi::new(&name, qualified.clone(), self.tools.clone());
         plugin
             .init(&mut api)
             .await
@@ -79,27 +89,27 @@ impl PluginRegistry {
                 name: qualified.clone(),
                 message: err.to_string(),
             })?;
-        let (handlers, providers, tools, commands) = api.into_parts();
+        let (handlers, providers, commands) = api.into_parts();
         self.entries.push(Entry {
             name,
             builtin,
             handlers,
             providers,
-            tools,
             commands,
         });
         Ok(())
     }
 
-    /// Disable a plugin by its qualified name. Disabled plugins keep their
-    /// contributions but they are not exposed.
+    /// Disable a plugin by its qualified name. Its tools are hidden but kept.
     pub fn disable(&mut self, name: &str) {
         self.disabled.insert(name.to_string());
+        self.tools.set_owner_enabled(name, false);
     }
 
     /// Re-enable a disabled plugin.
     pub fn enable(&mut self, name: &str) {
         self.disabled.remove(name);
+        self.tools.set_owner_enabled(name, true);
     }
 
     /// Whether a registered plugin exists and is enabled.
@@ -127,9 +137,9 @@ impl PluginRegistry {
             .flat_map(|entry| entry.providers.iter())
     }
 
-    /// Tools from enabled plugins, in load order.
-    pub fn tools(&self) -> impl Iterator<Item = &Arc<dyn Tool>> {
-        self.enabled_entries().flat_map(|entry| entry.tools.iter())
+    /// The session's live tool registry.
+    pub fn tools(&self) -> Arc<ToolRegistry> {
+        self.tools.clone()
     }
 
     /// Slash commands from enabled plugins, in load order.

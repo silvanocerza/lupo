@@ -69,6 +69,16 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # mode = "default"                 # default | acceptEdits | plan | bypass
 # allow = ["read", "Bash(npm run *)"]
 # deny = ["Bash(rm *)"]
+
+# Optional: MCP servers, exposed as `mcp__<server>__<tool>` tools.
+# [mcp.servers.filesystem]        # stdio transport
+# command = "npx"
+# args = ["-y", "@modelcontextprotocol/server-filesystem", "/tmp"]
+# exposure = "direct"            # direct | deferred | codemode | hidden
+#
+# [mcp.servers.remote]           # streamable HTTP transport
+# url = "https://example.com/mcp"
+# headers = { Authorization = "Bearer ${TOKEN}" }   # ${VAR} expands from the environment
 ```
 
 `model` is `provider/model`; the provider name is the part before the first
@@ -80,7 +90,9 @@ turns Markdown prompt templates into `/slash` commands, loaded from
 `<config>/commands/*.md` and `<project>/.lupo/commands/*.md`. `builtin:skills`
 advertises `SKILL.md` skills (from `<config>/skills` and `<project>/.lupo/skills`)
 to the model and exposes them as `/skill:<name>`. The TUI also has local
-commands that never call the model: `/quit` and `/compact`.
+commands that never call the model: `/quit` and `/compact`. `builtin:mcp`
+connects to the servers under `[mcp.servers.*]` (stdio or streamable HTTP) and
+exposes each remote tool as `mcp__<server>__<tool>`.
 
 ## Usage
 
@@ -119,6 +131,7 @@ Full documentation lives in [docs/](docs/README.md):
 - [plugin-system.md](docs/plugin-system.md)
 - [sessions.md](docs/sessions.md)
 - [tools.md](docs/tools.md)
+- [mcp.md](docs/mcp.md)
 - [tui.md](docs/tui.md)
 - [roadmap.md](docs/roadmap.md)
 

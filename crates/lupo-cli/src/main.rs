@@ -8,11 +8,10 @@ use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
-    CommandsPlugin, Discovery, HooksPlugin, MemoryPlugin, PermissionsPlugin, PluginRegistry,
-    RemotePlugin, SkillsPlugin, TrustStore,
+    CommandsPlugin, Discovery, HooksPlugin, McpPlugin, MemoryPlugin, PermissionsPlugin,
+    PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore,
 };
 use lupo_store::Store;
-use lupo_tools::ToolRegistry;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
 
 const HELP: &str = "\
@@ -145,11 +144,7 @@ async fn main() -> Result<()> {
         providers.register(provider.clone());
     }
 
-    let mut tools = ToolRegistry::new();
-    for tool in plugins.tools() {
-        tools.register(tool.clone());
-    }
-    let definitions = tools.definitions();
+    let tools = plugins.tools();
     let bus = Arc::new(plugins.build_bus());
     let commands: Vec<lupo_tui::CommandInfo> = plugins
         .commands()
@@ -211,13 +206,13 @@ async fn main() -> Result<()> {
 
     let history = store.context(&session.id).await?;
     let executor = Arc::new(builtins::RegistryExecutor {
-        registry: Arc::new(tools),
+        registry: tools.clone(),
         cwd: cwd.clone(),
     });
     let (approval_tx, approval_rx) = mpsc::unbounded_channel();
     let mut agent = Agent::new(model, provider, executor)
         .with_events(bus)
-        .with_tools(definitions)
+        .with_registry(tools.clone())
         .with_cwd(cwd)
         .with_messages(history.clone())
         .with_approver(Arc::new(builtins::ChannelApprover::new(approval_tx)));
@@ -324,7 +319,7 @@ async fn load_plugins(
         command_roots.push(root.join(".lupo").join("commands"));
         skill_roots.push(root.join(".lupo").join("skills"));
     }
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 6] = [
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 7] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
         (
             "memory",
@@ -335,6 +330,10 @@ async fn load_plugins(
         ),
         ("commands", Arc::new(CommandsPlugin::new(command_roots))),
         ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
+        (
+            "mcp",
+            Arc::new(McpPlugin::new(settings.mcp.clone(), cwd.clone())),
+        ),
         (
             "permissions",
             Arc::new(PermissionsPlugin::new(settings.permissions.clone())),

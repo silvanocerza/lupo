@@ -10,6 +10,7 @@ still needs doing. Update these as the code changes.
 | [plugin-system.md](plugin-system.md) | Manifest, discovery/trust, events, in-process and JSON-RPC hosts, hooks |
 | [sessions.md](sessions.md) | SQLite schema, entry kinds, context building, Pi importer |
 | [tools.md](tools.md) | Tool abstraction, registry, validation, built-in tools |
+| [mcp.md](mcp.md) | MCP: server configuration, tool naming, dual-era protocol |
 | [tui.md](tui.md) | Layout, keys, rendering, caching, limitations |
 | [roadmap.md](roadmap.md) | Phase-by-phase status and remaining work |
 

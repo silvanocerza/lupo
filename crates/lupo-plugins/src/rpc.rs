@@ -55,6 +55,9 @@ impl Connection {
     /// Launch a plugin subprocess and connect to its stdio.
     pub fn spawn(spec: &CommandSpec) -> std::io::Result<Self> {
         let mut command = Command::new(&spec.program);
+        if let Some(cwd) = &spec.cwd {
+            command.current_dir(cwd);
+        }
         command
             .args(&spec.args)
             .envs(&spec.env)
