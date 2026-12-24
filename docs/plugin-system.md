@@ -120,9 +120,11 @@ payload) -> Result<Decision, EventError>`.
 ### What the agent dispatches
 
 `Agent::with_events(bus)` enables dispatch. The agent emits `UserPromptSubmit`
-(a block aborts the run), `BeforeAgentStart` (system/messages mutations apply),
+(a block aborts the run), `BeforeAgentStart` (carries the **built** system prompt
+and the messages; mutations apply, so appending does not replace the base — see
+[decisions.md](decisions.md#id-19-plugins-contribute-to-the-system-prompt-via-beforeagentstart)),
 `Context` (per-turn history rewrite), `TurnStart`/`TurnEnd`, `MessageEnd`, and
-`BeforeToolCall`/`AfterToolCall` (a block skips execution; the result can be
+`BeforeToolCall`/`AfterToolCall` (a block skips execution; a result can be
 rewritten).
 
 ## In-process plugins
@@ -190,6 +192,7 @@ timeouts, non-zero exits, and non-2xx responses **block** the operation.
 | Plugin | Provides |
 |---|---|
 | `builtin:tools` | read, write, edit, ls, grep, find, bash |
+| `builtin:memory` | `AGENTS.md` context files appended to the system prompt |
 | `builtin:permissions` | allow/ask/deny rules + mode over `beforeToolCall`; `ask` prompts in the TUI |
 | `builtin:hooks` | external command/HTTP hooks from settings |
 

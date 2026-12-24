@@ -8,7 +8,8 @@ use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
-    Discovery, HooksPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin, TrustStore,
+    Discovery, HooksPlugin, MemoryPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin,
+    TrustStore,
 };
 use lupo_store::Store;
 use lupo_tools::ToolRegistry;
@@ -293,8 +294,19 @@ async fn load_plugins(
 ) -> PluginRegistry {
     let mut plugins = PluginRegistry::new();
 
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 3] = [
+    let cwd = project_root
+        .map(Path::to_path_buf)
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_default();
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 4] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
+        (
+            "memory",
+            Arc::new(MemoryPlugin::new(
+                cwd.clone(),
+                Some(paths.config_dir.clone()),
+            )),
+        ),
         (
             "permissions",
             Arc::new(PermissionsPlugin::new(settings.permissions.clone())),

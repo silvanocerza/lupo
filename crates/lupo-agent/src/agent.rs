@@ -43,6 +43,9 @@ pub struct Agent {
     executor: Arc<dyn ToolExecutor>,
     system: Option<String>,
     append_system: Option<String>,
+    /// The effective system prompt for the current run, as finalized by
+    /// `beforeAgentStart` handlers.
+    effective_system: Option<String>,
     cwd: PathBuf,
     tools: Vec<ToolDefinition>,
     messages: Vec<Message>,
@@ -65,6 +68,7 @@ impl Agent {
             executor,
             system: None,
             append_system: None,
+            effective_system: None,
             cwd: std::env::current_dir().unwrap_or_default(),
             tools: Vec::new(),
             messages: Vec::new(),
@@ -218,13 +222,20 @@ impl Agent {
         self.messages.push(input);
 
         {
+            // Build the prompt, then let handlers append to (or rewrite) it.
+            let built = prompt::build(&prompt::PromptContext {
+                cwd: &self.cwd,
+                tools: &self.tools,
+                custom: self.system.as_deref(),
+                append: self.append_system.as_deref(),
+            });
             let mut event = Event::BeforeAgentStart(BeforeAgentStart {
-                system: self.system.clone(),
+                system: Some(built),
                 messages: self.messages.clone(),
             });
             self.dispatch(&mut event).await;
             if let Event::BeforeAgentStart(start) = event {
-                self.system = start.system;
+                self.effective_system = start.system;
                 self.messages = start.messages;
             }
         }
@@ -377,11 +388,13 @@ impl Agent {
     }
 
     fn request(&self, messages: Vec<Message>) -> ChatRequest {
-        let system = prompt::build(&prompt::PromptContext {
-            cwd: &self.cwd,
-            tools: &self.tools,
-            custom: self.system.as_deref(),
-            append: self.append_system.as_deref(),
+        let system = self.effective_system.clone().unwrap_or_else(|| {
+            prompt::build(&prompt::PromptContext {
+                cwd: &self.cwd,
+                tools: &self.tools,
+                custom: self.system.as_deref(),
+                append: self.append_system.as_deref(),
+            })
         });
         ChatRequest {
             model: self.model.clone(),

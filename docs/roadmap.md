@@ -41,7 +41,7 @@ Each is a disableable plugin. Ordered as I would build them:
 | Step | Plugin | Notes |
 |---|---|---|
 | 5.1 | **done** `builtin:permissions` | allow/ask/deny rules + modes; gates `beforeToolCall`; interactive `ask` approval in the TUI. |
-| 5.2 | `builtin:memory` | `AGENTS.md`/`CLAUDE.md` context files into the system prompt |
+| 5.2 | **done** `builtin:memory` | `AGENTS.md` context files appended to the system prompt (`CLAUDE.md` is left to `builtin:claude-compat`) |
 | 5.3 | `builtin:commands` | wire the resource loaders; slash commands + prompt templates |
 | 5.4 | `builtin:skills` | wire skills into the system prompt; `/skill:name` |
 | 5.5 | `builtin:todo` | task-list tool + rendering |

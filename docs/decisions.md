@@ -183,3 +183,10 @@ implements the approver by forwarding the request to the TUI over a channel and
 awaiting a oneshot answer; the TUI shows a "Permission required" prompt (y/Enter
 allow, n/Esc deny). **Without an approver, an `ask` blocks (fail closed).**
 **Status:** implemented.
+
+### ID-19: Plugins contribute to the system prompt via `beforeAgentStart`
+The agent builds the prompt (base/custom + tools + environment) and hands the
+**built** prompt to `beforeAgentStart`; whatever a handler returns becomes the
+effective prompt for the run. Appending to `system` therefore does not replace
+the base instructions. **Rationale:** `builtin:memory` (and skills later) must
+add context without displacing the base. **Status:** implemented.
