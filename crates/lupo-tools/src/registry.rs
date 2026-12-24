@@ -59,6 +59,15 @@ impl ToolRegistry {
             .is_some()
     }
 
+    /// Remove a tool only if it is owned by `owner`.
+    pub fn remove_owned(&self, owner: &str, name: &str) -> bool {
+        let mut tools = self.tools.write().expect("tool registry poisoned");
+        if tools.get(name).and_then(|entry| entry.owner.as_deref()) == Some(owner) {
+            return tools.remove(name).is_some();
+        }
+        false
+    }
+
     /// Hide or show every tool owned by `owner`.
     pub fn set_owner_enabled(&self, owner: &str, enabled: bool) {
         let mut disabled = self.disabled.write().expect("tool registry poisoned");

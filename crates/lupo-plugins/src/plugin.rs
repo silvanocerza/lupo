@@ -65,6 +65,11 @@ impl PluginApi {
         &self.name
     }
 
+    /// The plugin's registry owner (its qualified name).
+    pub fn owner(&self) -> &str {
+        &self.owner
+    }
+
     /// The session's live tool registry, for tools registered now or later.
     pub fn tools(&self) -> Arc<ToolRegistry> {
         self.tools.clone()

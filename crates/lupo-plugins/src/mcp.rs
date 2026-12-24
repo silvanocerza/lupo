@@ -15,16 +15,16 @@
 //! them. `subscriptions/listen` opens a long-lived request whose id is the
 //! subscription id those pushes are correlated by.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
 use lupo_core::{Mcp, McpExposure, McpServer, ToolDefinition};
-use lupo_tools::{Exposure, Tool, ToolContext, ToolResult};
+use lupo_tools::{Exposure, Tool, ToolContext, ToolRegistry, ToolResult};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
@@ -90,40 +90,455 @@ impl Plugin for McpPlugin {
     }
 
     async fn init(&self, api: &mut PluginApi) -> PluginResult {
+        let owner = api.owner().to_string();
+        let registry = api.tools();
         for (name, server) in &self.config.servers {
             if !server.is_enabled() {
                 tracing::warn!(server = %name, "skipping MCP server: disabled or misconfigured");
                 continue;
             }
-            let client = match connect(server, &self.cwd).await {
-                Ok(client) => Arc::new(client),
-                Err(err) => {
-                    tracing::warn!(server = %name, error = %err, "failed to connect to MCP server");
-                    continue;
-                }
-            };
-            let tools = match list_tools(&client).await {
-                Ok(tools) => tools,
-                Err(err) => {
-                    tracing::warn!(server = %name, error = %err, "failed to list MCP tools");
-                    continue;
-                }
-            };
-            for tool in tools {
-                api.register_tool(Arc::new(McpTool {
-                    definition: ToolDefinition::new(
-                        exposed_tool_name(name, &tool.name),
-                        tool.description,
-                        tool.schema,
-                    ),
-                    server: name.clone(),
-                    remote: tool.name,
-                    exposure: exposure(server.exposure),
-                    client: client.clone(),
-                }));
+            if let Err(err) =
+                Server::start(name, server, &self.cwd, registry.clone(), owner.clone()).await
+            {
+                tracing::warn!(server = %name, error = %err, "failed to start MCP server");
             }
         }
         Ok(())
+    }
+}
+
+/// A running MCP server: its connection, caches, subscription, and the tools it
+/// has contributed to the live registry.
+struct Server {
+    name: String,
+    exposure: Exposure,
+    client: Arc<Client>,
+    registry: Arc<ToolRegistry>,
+    owner: String,
+    /// Remote tool name -> exposed name, so removed tools can be pruned.
+    exposed: Mutex<BTreeMap<String, String>>,
+    /// Resource URI -> rendered contents.
+    resources: Mutex<BTreeMap<String, String>>,
+    /// Cached `resources/list` and `resources/templates/list` renderings.
+    resource_lists: Mutex<BTreeMap<&'static str, String>>,
+    /// Cached `prompts/list` rendering and `prompts/get` results by name.
+    prompt_list: Mutex<Option<String>>,
+    prompts: Mutex<BTreeMap<String, String>>,
+    /// URIs subscribed for update notifications.
+    subscriptions: Mutex<BTreeSet<String>>,
+    /// The current `subscriptions/listen` id.
+    subscription: Mutex<Option<u64>>,
+}
+
+impl Server {
+    /// Connect, register the server's tools and facades, and start listening.
+    async fn start(
+        name: &str,
+        config: &McpServer,
+        cwd: &Path,
+        registry: Arc<ToolRegistry>,
+        owner: String,
+    ) -> Result<Arc<Self>, McpError> {
+        let client = Arc::new(connect(config, cwd).await?);
+        let server = Arc::new(Self {
+            name: name.to_string(),
+            exposure: exposure(config.exposure),
+            client,
+            registry,
+            owner,
+            exposed: Mutex::new(BTreeMap::new()),
+            resources: Mutex::new(BTreeMap::new()),
+            resource_lists: Mutex::new(BTreeMap::new()),
+            prompt_list: Mutex::new(None),
+            prompts: Mutex::new(BTreeMap::new()),
+            subscriptions: Mutex::new(BTreeSet::new()),
+            subscription: Mutex::new(None),
+        });
+        server.register_facades();
+        server.refresh_tools().await?;
+        let running = server.clone();
+        tokio::spawn(async move { running.run().await });
+        Ok(server)
+    }
+
+    /// Contribute the `resources` and `prompts` facade tools.
+    fn register_facades(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        self.registry.register_owned(
+            &self.owner,
+            Arc::new(FacadeTool {
+                definition: ToolDefinition::new(
+                    format!("mcp__{}__resources", self.name),
+                    "List, read, or subscribe to this MCP server's resources.",
+                    json!({
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": { "type": "string", "enum": ["list", "templates", "read"] },
+                            "uri": { "type": "string", "description": "Resource URI, for `read`." }
+                        },
+                        "additionalProperties": false
+                    }),
+                ),
+                server: weak.clone(),
+                kind: Facade::Resources,
+            }),
+        );
+        self.registry.register_owned(
+            &self.owner,
+            Arc::new(FacadeTool {
+                definition: ToolDefinition::new(
+                    format!("mcp__{}__prompts", self.name),
+                    "List this MCP server's prompts, or render one with arguments.",
+                    json!({
+                        "type": "object",
+                        "required": ["action"],
+                        "properties": {
+                            "action": { "type": "string", "enum": ["list", "get"] },
+                            "name": { "type": "string", "description": "Prompt name, for `get`." },
+                            "arguments": { "type": "object", "description": "Prompt arguments, for `get`." }
+                        },
+                        "additionalProperties": false
+                    }),
+                ),
+                server: weak,
+                kind: Facade::Prompts,
+            }),
+        );
+    }
+
+    /// Re-list the server's tools and reconcile the live registry.
+    async fn refresh_tools(&self) -> Result<(), McpError> {
+        let remote = list_tools(&self.client).await?;
+        let mut exposed = self.exposed.lock().await;
+        let mut keep = BTreeSet::new();
+        for tool in remote {
+            let name = exposed_tool_name(&self.name, &tool.name);
+            keep.insert(name.clone());
+            self.registry.register_owned(
+                &self.owner,
+                Arc::new(McpTool {
+                    definition: ToolDefinition::new(name.clone(), tool.description, tool.schema),
+                    server: self.name.clone(),
+                    remote: tool.name.clone(),
+                    exposure: self.exposure,
+                    client: self.client.clone(),
+                }),
+            );
+            exposed.insert(tool.name, name);
+        }
+        for name in exposed.values().filter(|name| !keep.contains(*name)) {
+            self.registry.remove_owned(&self.owner, name);
+        }
+        exposed.retain(|_, name| keep.contains(name));
+        Ok(())
+    }
+
+    /// Open the notification stream and handle what the server pushes.
+    async fn run(self: Arc<Self>) {
+        self.subscribe().await;
+        while let Some(push) = self.client.push().await {
+            self.handle(push).await;
+        }
+    }
+
+    /// Open `subscriptions/listen` with the current filter.
+    async fn subscribe(&self) {
+        let resources: Vec<String> = self.subscriptions.lock().await.iter().cloned().collect();
+        let filter = json!({
+            "toolsListChanged": true,
+            "promptsListChanged": true,
+            "resourcesListChanged": true,
+            "resourceSubscriptions": resources
+        });
+        match self.client.subscribe(filter).await {
+            Ok(id) => *self.subscription.lock().await = Some(id),
+            Err(err) => {
+                tracing::debug!(server = %self.name, error = %err, "MCP subscriptions unavailable")
+            }
+        }
+    }
+
+    /// Subscribe to a resource the model just read.
+    async fn subscribe_resource(&self, uri: &str) {
+        if !self.subscriptions.lock().await.insert(uri.to_string()) {
+            return;
+        }
+        // Cancel the old stream and re-open with the widened filter. On HTTP the
+        // old SSE stream may linger until the server closes it.
+        if let Some(id) = self.subscription.lock().await.take() {
+            let _ = self
+                .client
+                .notify("notifications/cancelled", json!({ "requestId": id }))
+                .await;
+        }
+        self.subscribe().await;
+    }
+
+    /// React to a pushed notification.
+    async fn handle(&self, push: Push) {
+        match push.method.as_str() {
+            "notifications/tools/list_changed" => {
+                if let Err(err) = self.refresh_tools().await {
+                    tracing::warn!(server = %self.name, error = %err, "failed to refresh MCP tools");
+                }
+            }
+            "notifications/prompts/list_changed" => {
+                *self.prompt_list.lock().await = None;
+                self.prompts.lock().await.clear();
+            }
+            "notifications/resources/list_changed" => {
+                self.resource_lists.lock().await.clear();
+            }
+            "notifications/resources/updated" => {
+                if let Some(uri) = push.params.get("uri").and_then(Value::as_str) {
+                    self.resources.lock().await.remove(uri);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The `resources` facade.
+    async fn resources_tool(&self, arguments: &Value) -> ToolResult {
+        match arguments.get("action").and_then(Value::as_str) {
+            Some("list") => self.list_resources(false).await,
+            Some("templates") => self.list_resources(true).await,
+            Some("read") => {
+                let Some(uri) = arguments.get("uri").and_then(Value::as_str) else {
+                    return ToolResult::error("`uri` is required to read a resource");
+                };
+                match self.read_resource(uri).await {
+                    Ok(text) => ToolResult::text(text),
+                    Err(err) => self.error(err),
+                }
+            }
+            other => ToolResult::error(format!("unknown resources action `{other:?}`")),
+        }
+    }
+
+    async fn list_resources(&self, templates: bool) -> ToolResult {
+        let key = if templates { "templates" } else { "list" };
+        if let Some(cached) = self.resource_lists.lock().await.get(key) {
+            return ToolResult::text(cached.clone());
+        }
+        let method = if templates {
+            "resources/templates/list"
+        } else {
+            "resources/list"
+        };
+        let result = match self.client.call(method, json!({})).await {
+            Ok(result) => result,
+            Err(err) => return self.error(err),
+        };
+        let field = if templates {
+            "resourceTemplates"
+        } else {
+            "resources"
+        };
+        let mut lines = Vec::new();
+        for entry in result
+            .get(field)
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let uri = entry
+                .get("uri")
+                .or_else(|| entry.get("uriTemplate"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let name = entry.get("name").and_then(Value::as_str).unwrap_or("");
+            let description = entry
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            lines.push(format!("- {uri} ({name}): {description}"));
+        }
+        if lines.is_empty() {
+            lines.push("(none)".to_string());
+        }
+        let text = lines.join("\n");
+        self.resource_lists.lock().await.insert(key, text.clone());
+        ToolResult::text(text)
+    }
+
+    async fn read_resource(&self, uri: &str) -> Result<String, McpError> {
+        if let Some(cached) = self.resources.lock().await.get(uri) {
+            return Ok(cached.clone());
+        }
+        let result = self
+            .client
+            .call("resources/read", json!({ "uri": uri }))
+            .await?;
+        let text = render_contents(&result);
+        self.resources
+            .lock()
+            .await
+            .insert(uri.to_string(), text.clone());
+        self.subscribe_resource(uri).await;
+        Ok(text)
+    }
+
+    /// The `prompts` facade.
+    async fn prompts_tool(&self, arguments: &Value) -> ToolResult {
+        match arguments.get("action").and_then(Value::as_str) {
+            Some("list") => self.list_prompts().await,
+            Some("get") => {
+                let Some(name) = arguments.get("name").and_then(Value::as_str) else {
+                    return ToolResult::error("`name` is required to get a prompt");
+                };
+                let args = arguments
+                    .get("arguments")
+                    .cloned()
+                    .unwrap_or_else(|| json!({}));
+                let key = format!("{name}:{args}");
+                if let Some(cached) = self.prompts.lock().await.get(&key) {
+                    return ToolResult::text(cached.clone());
+                }
+                let result = match self
+                    .client
+                    .call("prompts/get", json!({ "name": name, "arguments": args }))
+                    .await
+                {
+                    Ok(result) => result,
+                    Err(err) => return self.error(err),
+                };
+                let text = render_prompt(&result);
+                self.prompts.lock().await.insert(key, text.clone());
+                ToolResult::text(text)
+            }
+            other => ToolResult::error(format!("unknown prompts action `{other:?}`")),
+        }
+    }
+
+    async fn list_prompts(&self) -> ToolResult {
+        if let Some(cached) = self.prompt_list.lock().await.clone() {
+            return ToolResult::text(cached);
+        }
+        let result = match self.client.call("prompts/list", json!({})).await {
+            Ok(result) => result,
+            Err(err) => return self.error(err),
+        };
+        let mut lines = Vec::new();
+        for prompt in result
+            .get("prompts")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let name = prompt.get("name").and_then(Value::as_str).unwrap_or("");
+            let description = prompt
+                .get("description")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let args: Vec<&str> = prompt
+                .get("arguments")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|arg| arg.get("name").and_then(Value::as_str))
+                .collect();
+            if args.is_empty() {
+                lines.push(format!("- {name}: {description}"));
+            } else {
+                lines.push(format!("- {name}({}): {description}", args.join(", ")));
+            }
+        }
+        if lines.is_empty() {
+            lines.push("(none)".to_string());
+        }
+        let text = lines.join("\n");
+        *self.prompt_list.lock().await = Some(text.clone());
+        ToolResult::text(text)
+    }
+
+    /// A tool error prefixed with the server name.
+    fn error(&self, err: McpError) -> ToolResult {
+        ToolResult::error(format!("mcp `{}`: {err}", self.name))
+    }
+}
+
+/// Render a `resources/read` result.
+fn render_contents(result: &Value) -> String {
+    let mut out = Vec::new();
+    for block in result
+        .get("contents")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let uri = block.get("uri").and_then(Value::as_str).unwrap_or("");
+        if let Some(text) = block.get("text").and_then(Value::as_str) {
+            out.push(format!("# {uri}\n{text}"));
+        } else if let Some(blob) = block.get("blob").and_then(Value::as_str) {
+            let mime = block
+                .get("mimeType")
+                .and_then(Value::as_str)
+                .unwrap_or("application/octet-stream");
+            out.push(format!("# {uri}\n[binary {mime}, {} bytes]", blob.len()));
+        }
+    }
+    if out.is_empty() {
+        out.push("(no contents)".to_string());
+    }
+    out.join("\n\n")
+}
+
+/// Render a `prompts/get` result as text.
+fn render_prompt(result: &Value) -> String {
+    let mut out = Vec::new();
+    for message in result
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let role = message
+            .get("role")
+            .and_then(Value::as_str)
+            .unwrap_or("user");
+        let text = message
+            .get("content")
+            .and_then(|content| content.get("text"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        out.push(format!("[{role}]\n{text}"));
+    }
+    if out.is_empty() {
+        out.push("(no messages)".to_string());
+    }
+    out.join("\n\n")
+}
+
+/// Which facade a [`FacadeTool`] is.
+#[derive(Clone, Copy)]
+enum Facade {
+    Resources,
+    Prompts,
+}
+
+/// The `resources`/`prompts` tool for one server.
+struct FacadeTool {
+    definition: ToolDefinition,
+    server: Weak<Server>,
+    kind: Facade,
+}
+
+#[async_trait]
+impl Tool for FacadeTool {
+    fn definition(&self) -> ToolDefinition {
+        self.definition.clone()
+    }
+
+    async fn execute(&self, arguments: &Value, _context: &ToolContext) -> ToolResult {
+        let Some(server) = self.server.upgrade() else {
+            return ToolResult::error("the MCP server is no longer running");
+        };
+        match self.kind {
+            Facade::Resources => server.resources_tool(arguments).await,
+            Facade::Prompts => server.prompts_tool(arguments).await,
+        }
     }
 }
 
@@ -176,13 +591,44 @@ impl Client {
             Era::Modern => modern_params(params),
             Era::Legacy => params,
         };
-        self.transport
+        let result = self
+            .transport
             .call(method, params, self.era.version(), CALL_TIMEOUT)
+            .await?;
+        // MRTR: Lupo declares no client capabilities, so a server must not ask
+        // for input. Surface it instead of hanging.
+        if result.get("resultType").and_then(Value::as_str) == Some("input_required") {
+            return Err(McpError::Config(format!(
+                "`{method}` requires client input, which Lupo does not provide"
+            )));
+        }
+        Ok(result)
+    }
+
+    /// Send a notification.
+    async fn notify(&self, method: &str, params: Value) -> Result<(), McpError> {
+        let params = match self.era {
+            Era::Modern => modern_params(params),
+            Era::Legacy => params,
+        };
+        self.transport
+            .notify(method, params, self.era.version())
+            .await
+    }
+
+    /// Open a long-lived subscription and return its id.
+    async fn subscribe(&self, filter: Value) -> Result<u64, McpError> {
+        let params = json!({ "notifications": filter });
+        let params = match self.era {
+            Era::Modern => modern_params(params),
+            Era::Legacy => params,
+        };
+        self.transport
+            .open_stream("subscriptions/listen", params, self.era.version())
             .await
     }
 
     /// The next message the server pushed (notification or request).
-    #[allow(dead_code)] // consumed by the subscription loop (MCP stage 3)
     async fn push(&self) -> Option<Push> {
         self.transport.push().await
     }
@@ -1088,6 +1534,10 @@ while IFS= read -r line; do
     *server/discover*) result='{"supportedVersions":["2026-07-28"],"capabilities":{"tools":{}}}' ;;
     *tools/list*) result='{"tools":[{"name":"ping","description":"Ping","inputSchema":{"type":"object"}}]}' ;;
     *tools/call*) result='{"content":[{"type":"text","text":"pong"}]}' ;;
+    *resources/list*) result='{"resources":[{"uri":"file:///a.txt","name":"a","description":"A file"}]}' ;;
+    *resources/read*) result='{"contents":[{"uri":"file:///a.txt","mimeType":"text/plain","text":"hello"}]}' ;;
+    *prompts/list*) result='{"prompts":[{"name":"review","description":"Review","arguments":[{"name":"code"}]}]}' ;;
+    *prompts/get*) result='{"description":"d","messages":[{"role":"user","content":{"type":"text","text":"Review please"}}]}' ;;
     *) result='{}' ;;
   esac
   printf '{"jsonrpc":"2.0","id":%s,"result":%s}\n' "$id" "$result"
@@ -1108,5 +1558,54 @@ done
         assert_eq!(tools[0].name, "ping");
         let result = call_tool(&client, "ping", &json!({})).await;
         assert_eq!(result.content[0].as_text().unwrap(), "pong");
+
+        // The full server registers facade tools and answers resource/prompt
+        // requests through them.
+        let registry = Arc::new(ToolRegistry::new());
+        Server::start(
+            "files",
+            &server,
+            dir.path(),
+            registry.clone(),
+            "builtin:mcp".to_string(),
+        )
+        .await
+        .unwrap();
+
+        let resources = registry.get("mcp__files__resources").unwrap();
+        let listed = resources
+            .execute(&json!({ "action": "list" }), &ToolContext::new("."))
+            .await;
+        assert!(
+            listed.content[0]
+                .as_text()
+                .unwrap()
+                .contains("file:///a.txt")
+        );
+        let read = resources
+            .execute(
+                &json!({ "action": "read", "uri": "file:///a.txt" }),
+                &ToolContext::new("."),
+            )
+            .await;
+        assert!(read.content[0].as_text().unwrap().contains("hello"));
+
+        let prompts = registry.get("mcp__files__prompts").unwrap();
+        let listed = prompts
+            .execute(&json!({ "action": "list" }), &ToolContext::new("."))
+            .await;
+        assert!(
+            listed.content[0]
+                .as_text()
+                .unwrap()
+                .contains("review(code)")
+        );
+        let got = prompts
+            .execute(
+                &json!({ "action": "get", "name": "review", "arguments": { "code": "x" } }),
+                &ToolContext::new("."),
+            )
+            .await;
+        assert!(got.content[0].as_text().unwrap().contains("Review please"));
     }
 }
