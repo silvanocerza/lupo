@@ -70,6 +70,7 @@ impl Plugin for SkillsPlugin {
                 name: format!("skill:{}", loaded.skill.name),
                 description: loaded.skill.description.clone(),
                 argument_hint: None,
+                arguments: loaded.skill.arguments.clone(),
                 body: loaded.instructions.clone(),
                 path: loaded.skill.path.clone(),
             });
@@ -134,10 +135,11 @@ impl Tool for SkillTool {
                 available.join(", ")
             ));
         };
-        let mut body = loaded.instructions.clone();
-        if let Some(args) = arguments.get("arguments").and_then(Value::as_str) {
-            body = body.replace("$ARGUMENTS", args);
-        }
+        let args = arguments
+            .get("arguments")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let body = lupo_core::substitute(&loaded.instructions, args, &loaded.skill.arguments);
         if body.trim().is_empty() {
             return ToolResult::text(format!("skill `{name}` has no instructions"));
         }
@@ -276,5 +278,22 @@ mod tests {
             panic!("wrong event");
         };
         assert_eq!(start.system.as_deref(), Some("base"));
+    }
+
+    #[tokio::test]
+    async fn tool_substitutes_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(dir.path(), "fix", "Fix things", "Fix $0 in $1.");
+        let api = plugin(dir.path()).await;
+        let (_, _, tools, _) = api.into_parts();
+        let tool = tools.first().unwrap();
+
+        let result = tool
+            .execute(
+                &json!({ "name": "fix", "arguments": "auth main" }),
+                &ToolContext::new("."),
+            )
+            .await;
+        assert_eq!(result.content[0].as_text().unwrap(), "Fix auth in main.");
     }
 }

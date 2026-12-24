@@ -5,6 +5,7 @@ pub mod message;
 pub mod model;
 pub mod paths;
 pub mod settings;
+pub mod substitution;
 pub mod tool;
 pub mod usage;
 
@@ -17,6 +18,7 @@ pub use paths::Paths;
 pub use settings::{
     HookConfig, PermissionMode, Permissions, Plugins, ProviderConfig, Settings, SettingsError,
 };
+pub use substitution::{split_arguments, substitute};
 pub use tool::ToolDefinition;
 pub use usage::{Cost, Usage};
 

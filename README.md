@@ -79,7 +79,8 @@ ancestor of the working directory) to the system prompt. `builtin:commands`
 turns Markdown prompt templates into `/slash` commands, loaded from
 `<config>/commands/*.md` and `<project>/.lupo/commands/*.md`. `builtin:skills`
 advertises `SKILL.md` skills (from `<config>/skills` and `<project>/.lupo/skills`)
-to the model and exposes them as `/skill:<name>`.
+to the model and exposes them as `/skill:<name>`. The TUI also has local
+commands that never call the model: `/quit` and `/compact`.
 
 ## Usage
 

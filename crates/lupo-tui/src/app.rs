@@ -20,8 +20,8 @@ use ratatui::widgets::{
 use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
-use crate::CommandInfo;
 use crate::entry::Entry;
+use crate::{CommandInfo, CommandKind, LocalAction};
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
@@ -98,7 +98,7 @@ impl App {
             history: Vec::new(),
             history_index: None,
             pending: None,
-            commands: Vec::new(),
+            commands: local_commands(),
             completion_index: None,
         }
     }
@@ -166,9 +166,9 @@ impl App {
         self
     }
 
-    /// Set the available slash commands.
+    /// Add plugin-provided slash commands (the UI ones are always present).
     pub fn with_commands(mut self, commands: Vec<CommandInfo>) -> Self {
-        self.commands = commands;
+        self.commands.extend(commands);
         self
     }
 
@@ -338,14 +338,51 @@ impl App {
         if text.trim().is_empty() {
             return None;
         }
-        self.transcript.push(Entry::User(text.clone()));
-        self.history.push(text.clone());
         self.history_index = None;
         self.completion_index = None;
+
+        // A registered slash command either runs locally or expands to a prompt.
+        if let Some((name, arguments)) = slash(&text)
+            && let Some(command) = self
+                .commands
+                .iter()
+                .find(|command| command.name == name)
+                .cloned()
+        {
+            match &command.kind {
+                CommandKind::Local(action) => return self.run_local(*action),
+                CommandKind::Prompt { body } => {
+                    let expanded = lupo_core::substitute(body, arguments, &command.arguments);
+                    self.push_user(&text);
+                    return Some(expanded);
+                }
+            }
+        }
+
+        self.push_user(&text);
+        Some(text)
+    }
+
+    /// Record a submitted user message and mark the UI busy.
+    fn push_user(&mut self, text: &str) {
+        self.transcript.push(Entry::User(text.to_string()));
+        self.history.push(text.to_string());
         self.busy = true;
         self.stick_to_bottom = true;
         self.layout_dirty = true;
-        Some(self.expand(&text))
+    }
+
+    /// Run a UI-handled command. Returns `None`: nothing is sent to the model.
+    fn run_local(&mut self, action: LocalAction) -> Option<String> {
+        match action {
+            LocalAction::Quit => self.exit = true,
+            LocalAction::Compact => self
+                .transcript
+                .push(Entry::Notice("compaction is not available yet".into())),
+        }
+        self.stick_to_bottom = true;
+        self.layout_dirty = true;
+        None
     }
 
     /// The current input text.
@@ -398,27 +435,6 @@ impl App {
             self.set_input(&format!("/{name} "));
         }
         self.completion_index = None;
-    }
-
-    /// Expand a `/name args` slash command into its prompt template.
-    fn expand(&self, text: &str) -> String {
-        let Some(rest) = text.trim().strip_prefix('/') else {
-            return text.to_string();
-        };
-        let (name, args) = match rest.split_once(char::is_whitespace) {
-            Some((name, args)) => (name, args.trim()),
-            None => (rest, ""),
-        };
-        let Some(command) = self.commands.iter().find(|command| command.name == name) else {
-            return text.to_string();
-        };
-        if command.body.contains("$ARGUMENTS") {
-            command.body.replace("$ARGUMENTS", args)
-        } else if args.is_empty() {
-            command.body.clone()
-        } else {
-            format!("{}\n\n{}", command.body.trim_end(), args)
-        }
     }
 
     /// Recall the previous submitted message.
@@ -729,6 +745,32 @@ impl App {
     }
 }
 
+/// The commands the UI handles itself; always available.
+fn local_commands() -> Vec<CommandInfo> {
+    fn local(name: &str, description: &str, action: LocalAction) -> CommandInfo {
+        CommandInfo {
+            name: name.into(),
+            description: description.into(),
+            argument_hint: None,
+            arguments: Vec::new(),
+            kind: CommandKind::Local(action),
+        }
+    }
+    vec![
+        local("quit", "Exit Lupo", LocalAction::Quit),
+        local("compact", "Compact the conversation", LocalAction::Compact),
+    ]
+}
+
+/// Split `/name args` into the command name and its arguments.
+fn slash(text: &str) -> Option<(&str, &str)> {
+    let rest = text.trim().strip_prefix('/')?;
+    Some(match rest.split_once(char::is_whitespace) {
+        Some((name, arguments)) => (name, arguments.trim()),
+        None => (rest, ""),
+    })
+}
+
 /// Concatenate the text blocks of a message.
 fn text_of(blocks: &[ContentBlock]) -> String {
     blocks
@@ -1032,7 +1074,8 @@ mod tests {
             name: name.into(),
             description: format!("{name} command"),
             argument_hint: None,
-            body: body.into(),
+            arguments: Vec::new(),
+            kind: CommandKind::Prompt { body: body.into() },
         }
     }
 
@@ -1055,7 +1098,7 @@ mod tests {
         type_text(&mut app, "/test --all");
         assert_eq!(
             app.handle_input(key(Key::Enter)).as_deref(),
-            Some("Run the tests.\n\n--all")
+            Some("Run the tests.\n\nARGUMENTS: --all")
         );
     }
 
@@ -1079,7 +1122,27 @@ mod tests {
         type_text(&mut app, "auth");
         assert_eq!(
             app.handle_input(key(Key::Enter)).as_deref(),
-            Some("Review\n\nauth")
+            Some("Review\n\nARGUMENTS: auth")
+        );
+    }
+
+    #[test]
+    fn quit_is_handled_locally() {
+        let mut app = App::new();
+        type_text(&mut app, "/quit");
+        assert_eq!(app.handle_input(key(Key::Enter)), None);
+        assert!(app.is_exit());
+    }
+
+    #[test]
+    fn compact_is_handled_locally() {
+        let mut app = App::new();
+        type_text(&mut app, "/compact");
+        assert_eq!(app.handle_input(key(Key::Enter)), None);
+        assert!(
+            app.transcript().iter().any(
+                |entry| matches!(entry, Entry::Notice(text) if text.contains("not available"))
+            )
         );
     }
 }

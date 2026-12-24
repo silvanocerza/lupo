@@ -157,7 +157,10 @@ async fn main() -> Result<()> {
             name: command.name.clone(),
             description: command.description.clone(),
             argument_hint: command.argument_hint.clone(),
-            body: command.body.clone(),
+            arguments: command.arguments.clone(),
+            kind: lupo_tui::CommandKind::Prompt {
+                body: command.body.clone(),
+            },
         })
         .collect();
 

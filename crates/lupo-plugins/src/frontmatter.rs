@@ -49,6 +49,24 @@ impl Frontmatter {
     pub fn flag(&self, key: &str) -> bool {
         self.get(key).is_some_and(|value| value == "true")
     }
+
+    /// A list field: an inline `[a, b]` or a whitespace-separated string.
+    pub fn list(&self, key: &str) -> Vec<String> {
+        let Some(value) = self.get(key) else {
+            return Vec::new();
+        };
+        let value = value.trim();
+        let inner = value
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+            .unwrap_or(value);
+        inner
+            .split(',')
+            .flat_map(str::split_whitespace)
+            .map(|item| item.trim_matches(['"', '\'']).to_string())
+            .filter(|item| !item.is_empty())
+            .collect()
+    }
 }
 
 fn parse_fields(lines: &[&str]) -> BTreeMap<String, String> {

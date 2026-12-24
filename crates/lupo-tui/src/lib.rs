@@ -13,17 +13,40 @@ mod wrap;
 pub use app::App;
 pub use entry::Entry;
 
-/// A slash command contributed by a plugin.
+/// A slash command available in the input.
 #[derive(Debug, Clone)]
 pub struct CommandInfo {
     /// Command name, typed after `/`.
     pub name: String,
-    /// Short description shown in completion.
+    /// Short description shown in completion and help.
     pub description: String,
     /// Argument hint such as `[focus]`.
     pub argument_hint: Option<String>,
-    /// The prompt template; `$ARGUMENTS` is replaced by the typed arguments.
-    pub body: String,
+    /// Named arguments declared in frontmatter, in positional order.
+    pub arguments: Vec<String>,
+    /// What running the command does.
+    pub kind: CommandKind,
+}
+
+/// What a command does when it runs.
+#[derive(Debug, Clone)]
+pub enum CommandKind {
+    /// Expanded into a submitted message and sent to the model.
+    Prompt {
+        /// The template; `$ARGUMENTS` is replaced by the typed arguments.
+        body: String,
+    },
+    /// Handled by the UI, with no model call.
+    Local(LocalAction),
+}
+
+/// A command the UI handles itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalAction {
+    /// Exit.
+    Quit,
+    /// Compact the conversation.
+    Compact,
 }
 
 use std::time::Duration;

@@ -16,6 +16,8 @@ pub struct Command {
     pub description: String,
     /// Argument hint such as `[focus]`.
     pub argument_hint: Option<String>,
+    /// Named arguments declared in frontmatter, in positional order.
+    pub arguments: Vec<String>,
     /// The prompt body.
     pub body: String,
     /// The source file.
@@ -42,6 +44,7 @@ pub fn load_command_file(path: &Path) -> Result<Command, CommandError> {
         name,
         description,
         argument_hint: frontmatter.get("argument-hint").map(str::to_string),
+        arguments: frontmatter.list("arguments"),
         body: frontmatter.body,
         path: path.to_path_buf(),
     })
@@ -121,5 +124,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("hello.md"), "\nHello there\nmore").unwrap();
         assert_eq!(load_commands(dir.path())[0].description, "Hello there");
+    }
+
+    #[test]
+    fn parses_declared_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("fix.md"),
+            "---\ndescription: Fix\narguments: [issue, branch]\n---\nFix $issue on $branch.",
+        )
+        .unwrap();
+        assert_eq!(load_commands(dir.path())[0].arguments, ["issue", "branch"]);
     }
 }

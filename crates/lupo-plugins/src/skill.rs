@@ -29,6 +29,8 @@ pub struct Skill {
     pub compatibility: Option<String>,
     /// When true, the skill is hidden from automatic model selection.
     pub disable_model_invocation: bool,
+    /// Named arguments declared in frontmatter, in positional order.
+    pub arguments: Vec<String>,
 }
 
 /// Load one `SKILL.md` file.
@@ -62,6 +64,7 @@ pub fn load_skill_file(path: &Path) -> Result<Skill, SkillError> {
         license: frontmatter.get("license").map(str::to_string),
         compatibility: frontmatter.get("compatibility").map(str::to_string),
         disable_model_invocation: frontmatter.flag("disable-model-invocation"),
+        arguments: frontmatter.list("arguments"),
     })
 }
 
@@ -145,6 +148,17 @@ mod tests {
         assert_eq!(skills[0].name, "pdf-tools");
         assert_eq!(skills[0].description, "Extract PDF text.");
         assert_eq!(skills[0].license.as_deref(), Some("MIT"));
+    }
+
+    #[test]
+    fn parses_declared_arguments() {
+        let dir = tempfile::tempdir().unwrap();
+        write_skill(
+            dir.path(),
+            "fix",
+            "---\nname: fix\ndescription: Fix\narguments: issue branch\n---\nFix $issue.",
+        );
+        assert_eq!(load_skills(dir.path())[0].arguments, ["issue", "branch"]);
     }
 
     #[test]

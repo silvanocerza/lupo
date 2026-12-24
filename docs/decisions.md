@@ -195,10 +195,11 @@ add context without displacing the base. **Status:** implemented.
 A command is a Markdown file loaded from `<config>/commands/*.md` and
 `<project>/.lupo/commands/*.md` (the project winning on a name clash).
 `builtin:commands` registers them with the runtime; the TUI expands `/name args`
-into the body (`$ARGUMENTS`, or the arguments appended when absent) before
-sending, while the transcript keeps the typed text. **Rationale:** expansion
-lives in the UI, so the worker is unchanged and the model just sees a prompt.
-**Status:** implemented.
+into the body with the shared substitution engine (see
+[ID-23](#id-23-argument-substitution-follows-claude-code)) before sending, while
+the transcript keeps the typed text. **Rationale:** expansion lives in the UI, so
+the worker is unchanged and the model just sees a prompt. **Status:**
+implemented.
 
 ### ID-21: Skills are model-facing and distinct from commands
 A skill is a directory with `SKILL.md` (Agent Skills spec); a command is a flat
@@ -209,3 +210,26 @@ registers `/skill:<name>` so the user can load a skill explicitly, and skills
 with `disable-model-invocation` stay out of the model's listing but keep their
 command. **Rationale:** keep the two audiences (user macros vs model
 capabilities) separate. **Status:** implemented.
+
+### ID-23: Argument substitution follows Claude Code
+Commands and skills share one substitution engine
+(`lupo_core::substitution`): `$ARGUMENTS` (the arguments as typed),
+`$ARGUMENTS[N]`, `$N` (0-based), and `$name` declared in the frontmatter
+`arguments` list. An indexed placeholder with no argument stays literal; a named
+one expands to an empty string; inserted values are not re-scanned; `\` escapes
+a placeholder; and `ARGUMENTS: <input>` is appended when no placeholder received
+the arguments. Arguments split shell-like: whitespace separates them, and a
+quote at the start of an argument groups the rest. **Rationale:** match Claude
+Code's documented behavior for both `/name` and `/skill:name`; Pi *appends*
+arguments to skills instead, a genuine divergence we do not follow.
+**Status:** implemented; `${CLAUDE_*}` variables, `` !`<command>` `` injection,
+and `@file` references are not yet supported.
+
+### ID-22: Local commands run in the UI without a model call
+A command is either a **prompt** (expanded into a message and sent) or
+**local** (handled by the UI). `/quit` and `/compact` are local: the TUI
+always provides them and returns nothing to the worker. Plugin commands are
+prompt templates, appended after the local ones, so a plugin cannot take over a
+reserved name. **Rationale:** some commands must not spend a turn, and the UI
+already owns the transcript. **Status:** implemented; `compact` currently
+reports that compaction is not available yet.
