@@ -17,7 +17,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -43,6 +43,8 @@ const UNSUPPORTED_VERSION: i64 = -32022;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long an ordinary call waits for its result.
 const CALL_TIMEOUT: Duration = Duration::from_secs(30);
+/// How many consecutive reconnect failures before giving up.
+const RECONNECT_ATTEMPTS: u32 = 5;
 /// Longest tool name providers accept (OpenAI-compatible).
 const MAX_TOOL_NAME: usize = 64;
 
@@ -112,7 +114,11 @@ impl Plugin for McpPlugin {
 struct Server {
     name: String,
     exposure: Exposure,
-    client: Arc<Client>,
+    /// The config, kept so the transport can be re-created on reconnect.
+    config: McpServer,
+    cwd: PathBuf,
+    /// The current connection; replaced on reconnect.
+    client: Mutex<Arc<Client>>,
     registry: Arc<ToolRegistry>,
     owner: String,
     /// Remote tool name -> exposed name, so removed tools can be pruned.
@@ -143,7 +149,9 @@ impl Server {
         let server = Arc::new(Self {
             name: name.to_string(),
             exposure: exposure(config.exposure),
-            client,
+            config: config.clone(),
+            cwd: cwd.to_path_buf(),
+            client: Mutex::new(client),
             registry,
             owner,
             exposed: Mutex::new(BTreeMap::new()),
@@ -208,8 +216,15 @@ impl Server {
     }
 
     /// Re-list the server's tools and reconcile the live registry.
-    async fn refresh_tools(&self) -> Result<(), McpError> {
-        let remote = list_tools(&self.client).await?;
+    /// The current connection (it is replaced on reconnect).
+    async fn client(&self) -> Arc<Client> {
+        self.client.lock().await.clone()
+    }
+
+    /// Re-list the server's tools and reconcile the live registry.
+    async fn refresh_tools(self: &Arc<Self>) -> Result<(), McpError> {
+        let client = self.client().await;
+        let remote = list_tools(&client).await?;
         let mut exposed = self.exposed.lock().await;
         let mut keep = BTreeSet::new();
         for tool in remote {
@@ -219,10 +234,9 @@ impl Server {
                 &self.owner,
                 Arc::new(McpTool {
                     definition: ToolDefinition::new(name.clone(), tool.description, tool.schema),
-                    server: self.name.clone(),
+                    server: Arc::downgrade(self),
                     remote: tool.name.clone(),
                     exposure: self.exposure,
-                    client: self.client.clone(),
                 }),
             );
             exposed.insert(tool.name, name);
@@ -234,11 +248,46 @@ impl Server {
         Ok(())
     }
 
-    /// Open the notification stream and handle what the server pushes.
+    /// Replace the transport, dropping every cache that may be stale.
+    async fn reconnect(&self) -> Result<(), McpError> {
+        let client = Arc::new(connect(&self.config, &self.cwd).await?);
+        *self.client.lock().await = client;
+        self.resources.lock().await.clear();
+        self.resource_lists.lock().await.clear();
+        *self.prompt_list.lock().await = None;
+        self.prompts.lock().await.clear();
+        self.subscription.lock().await.take();
+        Ok(())
+    }
+
+    /// Run the notification loop, reconnecting on a transport failure.
     async fn run(self: Arc<Self>) {
-        self.subscribe().await;
-        while let Some(push) = self.client.push().await {
-            self.handle(push).await;
+        let mut failures = 0u32;
+        loop {
+            self.subscribe().await;
+            while let Some(push) = self.client().await.push().await {
+                failures = 0;
+                self.handle(push).await;
+            }
+            if failures >= RECONNECT_ATTEMPTS {
+                tracing::warn!(server = %self.name, "giving up on the MCP connection");
+                return;
+            }
+            let delay = Duration::from_secs(1 << failures.min(5));
+            tracing::warn!(server = %self.name, ?delay, "MCP transport closed; reconnecting");
+            tokio::time::sleep(delay).await;
+            match self.reconnect().await {
+                Ok(()) => {
+                    failures = 0;
+                    if let Err(err) = self.refresh_tools().await {
+                        tracing::warn!(server = %self.name, error = %err, "failed to refresh MCP tools");
+                    }
+                }
+                Err(err) => {
+                    tracing::warn!(server = %self.name, error = %err, "MCP reconnect failed");
+                    failures += 1;
+                }
+            }
         }
     }
 
@@ -251,7 +300,7 @@ impl Server {
             "resourcesListChanged": true,
             "resourceSubscriptions": resources
         });
-        match self.client.subscribe(filter).await {
+        match self.client().await.subscribe(filter).await {
             Ok(id) => *self.subscription.lock().await = Some(id),
             Err(err) => {
                 tracing::debug!(server = %self.name, error = %err, "MCP subscriptions unavailable")
@@ -268,7 +317,8 @@ impl Server {
         // old SSE stream may linger until the server closes it.
         if let Some(id) = self.subscription.lock().await.take() {
             let _ = self
-                .client
+                .client()
+                .await
                 .notify("notifications/cancelled", json!({ "requestId": id }))
                 .await;
         }
@@ -276,7 +326,7 @@ impl Server {
     }
 
     /// React to a pushed notification.
-    async fn handle(&self, push: Push) {
+    async fn handle(self: &Arc<Self>, push: Push) {
         match push.method.as_str() {
             "notifications/tools/list_changed" => {
                 if let Err(err) = self.refresh_tools().await {
@@ -296,6 +346,15 @@ impl Server {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Call a remote tool, mapping errors into a tool result.
+    async fn call_tool(&self, remote: &str, arguments: &Value) -> ToolResult {
+        let client = self.client().await;
+        match call_tool_raw(&client, remote, arguments).await {
+            Ok(result) => tool_result(result),
+            Err(err) => self.error(err),
         }
     }
 
@@ -327,7 +386,7 @@ impl Server {
         } else {
             "resources/list"
         };
-        let result = match self.client.call(method, json!({})).await {
+        let result = match self.client().await.call(method, json!({})).await {
             Ok(result) => result,
             Err(err) => return self.error(err),
         };
@@ -368,7 +427,8 @@ impl Server {
             return Ok(cached.clone());
         }
         let result = self
-            .client
+            .client()
+            .await
             .call("resources/read", json!({ "uri": uri }))
             .await?;
         let text = render_contents(&result);
@@ -397,7 +457,8 @@ impl Server {
                     return ToolResult::text(cached.clone());
                 }
                 let result = match self
-                    .client
+                    .client()
+                    .await
                     .call("prompts/get", json!({ "name": name, "arguments": args }))
                     .await
                 {
@@ -416,7 +477,7 @@ impl Server {
         if let Some(cached) = self.prompt_list.lock().await.clone() {
             return ToolResult::text(cached);
         }
-        let result = match self.client.call("prompts/list", json!({})).await {
+        let result = match self.client().await.call("prompts/list", json!({})).await {
             Ok(result) => result,
             Err(err) => return self.error(err),
         };
@@ -635,7 +696,6 @@ impl Client {
 }
 
 /// A message the server pushed to the client.
-#[allow(dead_code)] // consumed by the subscription loop (MCP stage 3)
 #[derive(Debug, Clone)]
 struct Push {
     /// The JSON-RPC method (e.g. `notifications/tools/list_changed`).
@@ -645,7 +705,6 @@ struct Push {
 }
 
 /// A live connection to one MCP server.
-#[allow(dead_code)] // `open_stream`/`push`/`is_alive` are used by MCP stage 3
 #[async_trait]
 trait Transport: Send + Sync {
     /// Send a request and await its result.
@@ -672,15 +731,11 @@ trait Transport: Send + Sync {
 
     /// The next pushed message, or `None` once the transport has closed.
     async fn push(&self) -> Option<Push>;
-
-    /// Whether the transport is still connected.
-    fn is_alive(&self) -> bool;
 }
 
 /// A stdio transport over the plugin JSON-RPC [`Connection`].
 struct StdioTransport {
     connection: Arc<Connection>,
-    alive: Arc<AtomicBool>,
     pushes: Mutex<mpsc::UnboundedReceiver<Push>>,
 }
 
@@ -688,9 +743,7 @@ impl StdioTransport {
     fn new(connection: Connection) -> Self {
         let connection = Arc::new(connection);
         let (tx, rx) = mpsc::unbounded_channel();
-        let alive = Arc::new(AtomicBool::new(true));
         let pump = connection.clone();
-        let pump_alive = alive.clone();
         tokio::spawn(async move {
             while let Some(incoming) = pump.next().await {
                 let push = match incoming {
@@ -707,11 +760,9 @@ impl StdioTransport {
                     break;
                 }
             }
-            pump_alive.store(false, Ordering::Relaxed);
         });
         Self {
             connection,
-            alive,
             pushes: Mutex::new(rx),
         }
     }
@@ -749,22 +800,15 @@ impl Transport for StdioTransport {
             .start(method, Some(params))
             .await
             .map_err(server_error)?;
-        let alive = self.alive.clone();
         tokio::spawn(async move {
             // The response is the subscription's graceful closure, or a drop.
-            if response.await.is_err() {
-                alive.store(false, Ordering::Relaxed);
-            }
+            if response.await.is_err() {}
         });
         Ok(id)
     }
 
     async fn push(&self) -> Option<Push> {
         self.pushes.lock().await.recv().await
-    }
-
-    fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
     }
 }
 
@@ -782,7 +826,6 @@ struct HttpTransport {
     url: String,
     headers: BTreeMap<String, String>,
     next_id: AtomicU64,
-    alive: Arc<AtomicBool>,
     sender: mpsc::UnboundedSender<Push>,
     pushes: Mutex<mpsc::UnboundedReceiver<Push>>,
 }
@@ -795,7 +838,6 @@ impl HttpTransport {
             url,
             headers,
             next_id: AtomicU64::new(1),
-            alive: Arc::new(AtomicBool::new(true)),
             sender,
             pushes: Mutex::new(pushes),
         }
@@ -858,7 +900,6 @@ impl HttpTransport {
     ) -> oneshot::Receiver<Result<Value, McpError>> {
         let (done_tx, done_rx) = oneshot::channel();
         let sender = self.sender.clone();
-        let alive = self.alive.clone();
         tokio::spawn(async move {
             let mut done = Some(done_tx);
             let mut stream = response.bytes_stream();
@@ -897,7 +938,6 @@ impl HttpTransport {
                     }
                 }
             }
-            alive.store(false, Ordering::Relaxed);
             if let Some(done) = done.take() {
                 let _ = done.send(Ok(Value::Null));
             }
@@ -951,10 +991,6 @@ impl Transport for HttpTransport {
 
     async fn push(&self) -> Option<Push> {
         self.pushes.lock().await.recv().await
-    }
-
-    fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
     }
 }
 
@@ -1104,10 +1140,20 @@ async fn list_tools(client: &Client) -> Result<Vec<RemoteTool>, McpError> {
         .collect())
 }
 
-/// Call a remote tool and map its content.
+/// Call a remote tool.
+async fn call_tool_raw(client: &Client, name: &str, arguments: &Value) -> Result<Value, McpError> {
+    client
+        .call(
+            "tools/call",
+            json!({ "name": name, "arguments": arguments }),
+        )
+        .await
+}
+
+#[cfg(test)]
+/// Call a remote tool and map its content, for tests.
 async fn call_tool(client: &Client, name: &str, arguments: &Value) -> ToolResult {
-    let params = json!({ "name": name, "arguments": arguments });
-    match client.call("tools/call", params).await {
+    match call_tool_raw(client, name, arguments).await {
         Ok(result) => tool_result(result),
         Err(err) => ToolResult::error(format!("mcp `{name}`: {err}")),
     }
@@ -1252,10 +1298,9 @@ fn supported_versions(result: &Value) -> Vec<String> {
 /// A tool backed by an MCP server.
 struct McpTool {
     definition: ToolDefinition,
-    server: String,
+    server: Weak<Server>,
     remote: String,
     exposure: Exposure,
-    client: Arc<Client>,
 }
 
 #[async_trait]
@@ -1269,14 +1314,10 @@ impl Tool for McpTool {
     }
 
     async fn execute(&self, arguments: &Value, _context: &ToolContext) -> ToolResult {
-        let mut result = call_tool(&self.client, &self.remote, arguments).await;
-        if result.is_error
-            && let Some(lupo_core::ContentBlock::Text(text)) = result.content.first_mut()
-            && !text.text.starts_with("mcp ")
-        {
-            text.text = format!("mcp `{}`: {}", self.server, text.text);
-        }
-        result
+        let Some(server) = self.server.upgrade() else {
+            return ToolResult::error("the MCP server is no longer running");
+        };
+        server.call_tool(&self.remote, arguments).await
     }
 }
 
