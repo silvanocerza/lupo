@@ -8,23 +8,30 @@
 //! handshake-free protocol: every request carries its version in `_meta`) and
 //! falls back to the legacy `initialize` handshake when the server is not
 //! modern, as the 2026-07-28 specification prescribes.
+//!
+//! Each transport also exposes a **push** channel: notifications the server
+//! sends (list changes, resource updates) are read on a background task and
+//! queued, so no `Connection` buffer grows unbounded and the client can act on
+//! them. `subscriptions/listen` opens a long-lived request whose id is the
+//! subscription id those pushes are correlated by.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
+use futures::StreamExt;
 use lupo_core::{Mcp, McpExposure, McpServer, ToolDefinition};
 use lupo_tools::{Exposure, Tool, ToolContext, ToolResult};
 use serde_json::{Value, json};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::jsonrpc::RpcError;
 use crate::manifest::CommandSpec;
 use crate::plugin::{Plugin, PluginApi, PluginResult};
-use crate::rpc::Connection;
+use crate::rpc::{Connection, Incoming};
 
 /// The modern (handshake-free) protocol version Lupo prefers.
 const MODERN_VERSION: &str = "2026-07-28";
@@ -34,6 +41,8 @@ const LEGACY_VERSION: &str = "2025-06-18";
 const UNSUPPORTED_VERSION: i64 = -32022;
 /// How long the `server/discover` probe waits before assuming a legacy server.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long an ordinary call waits for its result.
+const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest tool name providers accept (OpenAI-compatible).
 const MAX_TOOL_NAME: usize = 64;
 
@@ -87,7 +96,7 @@ impl Plugin for McpPlugin {
                 continue;
             }
             let client = match connect(server, &self.cwd).await {
-                Ok(client) => client,
+                Ok(client) => Arc::new(client),
                 Err(err) => {
                     tracing::warn!(server = %name, error = %err, "failed to connect to MCP server");
                     continue;
@@ -100,7 +109,6 @@ impl Plugin for McpPlugin {
                     continue;
                 }
             };
-            let client = Arc::new(client);
             for tool in tools {
                 api.register_tool(Arc::new(McpTool {
                     definition: ToolDefinition::new(
@@ -157,7 +165,7 @@ impl Era {
 
 /// A connected MCP server.
 struct Client {
-    transport: Transport,
+    transport: Arc<dyn Transport>,
     era: Era,
 }
 
@@ -169,86 +177,373 @@ impl Client {
             Era::Legacy => params,
         };
         self.transport
-            .call(method, Some(params), Some(self.era.version()))
+            .call(method, params, self.era.version(), CALL_TIMEOUT)
             .await
+    }
+
+    /// The next message the server pushed (notification or request).
+    #[allow(dead_code)] // consumed by the subscription loop (MCP stage 3)
+    async fn push(&self) -> Option<Push> {
+        self.transport.push().await
     }
 }
 
-/// A connection to one MCP server.
-enum Transport {
-    /// A subprocess speaking JSON-RPC over stdio.
-    Stdio(Connection),
-    /// A streamable-HTTP endpoint.
-    Http(HttpTransport),
+/// A message the server pushed to the client.
+#[allow(dead_code)] // consumed by the subscription loop (MCP stage 3)
+#[derive(Debug, Clone)]
+struct Push {
+    /// The JSON-RPC method (e.g. `notifications/tools/list_changed`).
+    method: String,
+    /// The notification parameters.
+    params: Value,
 }
 
-impl Transport {
+/// A live connection to one MCP server.
+#[allow(dead_code)] // `open_stream`/`push`/`is_alive` are used by MCP stage 3
+#[async_trait]
+trait Transport: Send + Sync {
+    /// Send a request and await its result.
     async fn call(
         &self,
         method: &str,
-        params: Option<Value>,
-        version: Option<&str>,
-    ) -> Result<Value, McpError> {
-        match self {
-            Self::Stdio(connection) => connection.call(method, params).await.map_err(server_error),
-            Self::Http(http) => http.call(method, params, version).await,
-        }
-    }
-
-    async fn call_with_timeout(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        version: Option<&str>,
+        params: Value,
+        version: &str,
         timeout: Duration,
-    ) -> Result<Value, McpError> {
-        match self {
-            Self::Stdio(connection) => connection
-                .call_with_timeout(method, params, timeout)
-                .await
-                .map_err(server_error),
-            Self::Http(http) => tokio::time::timeout(timeout, http.call(method, params, version))
-                .await
-                .map_err(|_| McpError::Transport(format!("`{method}` timed out")))?,
-        }
-    }
+    ) -> Result<Value, McpError>;
 
-    async fn notify(
+    /// Send a notification.
+    async fn notify(&self, method: &str, params: Value, version: &str) -> Result<(), McpError>;
+
+    /// Open a long-lived request (`subscriptions/listen`) and return its id.
+    ///
+    /// Pushed notifications arrive on [`Transport::push`].
+    async fn open_stream(
         &self,
         method: &str,
-        params: Option<Value>,
-        version: Option<&str>,
-    ) -> Result<(), McpError> {
-        match self {
-            Self::Stdio(connection) => connection.notify(method, params).map_err(server_error),
-            Self::Http(http) => http.notify(method, params, version).await,
+        params: Value,
+        version: &str,
+    ) -> Result<u64, McpError>;
+
+    /// The next pushed message, or `None` once the transport has closed.
+    async fn push(&self) -> Option<Push>;
+
+    /// Whether the transport is still connected.
+    fn is_alive(&self) -> bool;
+}
+
+/// A stdio transport over the plugin JSON-RPC [`Connection`].
+struct StdioTransport {
+    connection: Arc<Connection>,
+    alive: Arc<AtomicBool>,
+    pushes: Mutex<mpsc::UnboundedReceiver<Push>>,
+}
+
+impl StdioTransport {
+    fn new(connection: Connection) -> Self {
+        let connection = Arc::new(connection);
+        let (tx, rx) = mpsc::unbounded_channel();
+        let alive = Arc::new(AtomicBool::new(true));
+        let pump = connection.clone();
+        let pump_alive = alive.clone();
+        tokio::spawn(async move {
+            while let Some(incoming) = pump.next().await {
+                let push = match incoming {
+                    Incoming::Notification(notification) => Push {
+                        method: notification.method,
+                        params: notification.params.unwrap_or(Value::Null),
+                    },
+                    Incoming::Request(request) => Push {
+                        method: request.method,
+                        params: request.params.unwrap_or(Value::Null),
+                    },
+                };
+                if tx.send(push).is_err() {
+                    break;
+                }
+            }
+            pump_alive.store(false, Ordering::Relaxed);
+        });
+        Self {
+            connection,
+            alive,
+            pushes: Mutex::new(rx),
         }
     }
 }
 
-/// Map a transport JSON-RPC error onto [`McpError`].
-fn server_error(error: RpcError) -> McpError {
-    McpError::Server {
-        code: error.code,
-        message: error.message,
-        data: error.data,
+#[async_trait]
+impl Transport for StdioTransport {
+    async fn call(
+        &self,
+        method: &str,
+        params: Value,
+        _version: &str,
+        timeout: Duration,
+    ) -> Result<Value, McpError> {
+        self.connection
+            .call_with_timeout(method, Some(params), timeout)
+            .await
+            .map_err(server_error)
     }
+
+    async fn notify(&self, method: &str, params: Value, _version: &str) -> Result<(), McpError> {
+        self.connection
+            .notify(method, Some(params))
+            .map_err(server_error)
+    }
+
+    async fn open_stream(
+        &self,
+        method: &str,
+        params: Value,
+        _version: &str,
+    ) -> Result<u64, McpError> {
+        let (id, response) = self
+            .connection
+            .start(method, Some(params))
+            .await
+            .map_err(server_error)?;
+        let alive = self.alive.clone();
+        tokio::spawn(async move {
+            // The response is the subscription's graceful closure, or a drop.
+            if response.await.is_err() {
+                alive.store(false, Ordering::Relaxed);
+            }
+        });
+        Ok(id)
+    }
+
+    async fn push(&self) -> Option<Push> {
+        self.pushes.lock().await.recv().await
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// The outcome of a POST.
+enum Posted {
+    /// A single JSON response.
+    Value(Value),
+    /// An SSE stream; the receiver yields the final response.
+    Stream(oneshot::Receiver<Result<Value, McpError>>),
+}
+
+/// A streamable-HTTP MCP transport.
+struct HttpTransport {
+    client: reqwest::Client,
+    url: String,
+    headers: BTreeMap<String, String>,
+    next_id: AtomicU64,
+    alive: Arc<AtomicBool>,
+    sender: mpsc::UnboundedSender<Push>,
+    pushes: Mutex<mpsc::UnboundedReceiver<Push>>,
+}
+
+impl HttpTransport {
+    fn new(url: String, headers: BTreeMap<String, String>) -> Self {
+        let (sender, pushes) = mpsc::unbounded_channel();
+        Self {
+            client: reqwest::Client::new(),
+            url,
+            headers,
+            next_id: AtomicU64::new(1),
+            alive: Arc::new(AtomicBool::new(true)),
+            sender,
+            pushes: Mutex::new(pushes),
+        }
+    }
+
+    /// POST a message. Every POST carries `MCP-Protocol-Version`.
+    async fn post(&self, body: &Value, version: &str) -> Result<Posted, McpError> {
+        let mut request = self
+            .client
+            .post(&self.url)
+            .header("content-type", "application/json")
+            .header("accept", "application/json, text/event-stream")
+            .header("mcp-protocol-version", version)
+            .json(body);
+        for (key, value) in &self.headers {
+            request = request.header(key, value);
+        }
+
+        let response = request
+            .send()
+            .await
+            .map_err(|err| McpError::Transport(err.to_string()))?;
+        let status = response.status();
+        let event_stream = response
+            .headers()
+            .get("content-type")
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| value.contains("text/event-stream"));
+
+        if event_stream {
+            return Ok(Posted::Stream(self.read_stream(response)));
+        }
+
+        let text = response
+            .text()
+            .await
+            .map_err(|err| McpError::Transport(err.to_string()))?;
+        if text.trim().is_empty() {
+            return if status.is_success() {
+                Ok(Posted::Value(Value::Null))
+            } else {
+                Err(McpError::Transport(format!("HTTP {status}")))
+            };
+        }
+        let value: Value =
+            serde_json::from_str(&text).map_err(|err| McpError::Transport(err.to_string()))?;
+        // A JSON-RPC error body arrives even on a 4xx status.
+        if value.get("error").is_some() || status.is_success() {
+            Ok(Posted::Value(value))
+        } else {
+            Err(McpError::Transport(format!("HTTP {status}")))
+        }
+    }
+
+    /// Read an SSE response, queueing notifications and resolving the final
+    /// JSON-RPC response. Resumability (`Last-Event-ID`) is not used.
+    fn read_stream(
+        &self,
+        response: reqwest::Response,
+    ) -> oneshot::Receiver<Result<Value, McpError>> {
+        let (done_tx, done_rx) = oneshot::channel();
+        let sender = self.sender.clone();
+        let alive = self.alive.clone();
+        tokio::spawn(async move {
+            let mut done = Some(done_tx);
+            let mut stream = response.bytes_stream();
+            let mut buffer = String::new();
+            'outer: while let Some(chunk) = stream.next().await {
+                match chunk {
+                    Ok(bytes) => {
+                        buffer.push_str(&String::from_utf8_lossy(&bytes).replace("\r\n", "\n"));
+                        while let Some(event) = take_sse_event(&mut buffer) {
+                            for data in sse_data(&event) {
+                                let Ok(value) = serde_json::from_str::<Value>(&data) else {
+                                    continue;
+                                };
+                                if value.get("method").is_none() {
+                                    // The final response terminates the stream.
+                                    if let Some(done) = done.take() {
+                                        let _ = done.send(parse_response(value));
+                                    }
+                                    break 'outer;
+                                }
+                                let method = value
+                                    .get("method")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or_default()
+                                    .to_string();
+                                let params = value.get("params").cloned().unwrap_or(Value::Null);
+                                if sender.send(Push { method, params }).is_err() {
+                                    break 'outer;
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::debug!(error = %err, "MCP SSE stream ended");
+                        break;
+                    }
+                }
+            }
+            alive.store(false, Ordering::Relaxed);
+            if let Some(done) = done.take() {
+                let _ = done.send(Ok(Value::Null));
+            }
+        });
+        done_rx
+    }
+}
+
+#[async_trait]
+impl Transport for HttpTransport {
+    async fn call(
+        &self,
+        method: &str,
+        params: Value,
+        version: &str,
+        timeout: Duration,
+    ) -> Result<Value, McpError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = message(Some(id), method, Some(params));
+        match self.post(&body, version).await? {
+            Posted::Value(value) => parse_response(value),
+            Posted::Stream(response) => {
+                let result = tokio::time::timeout(timeout, response)
+                    .await
+                    .map_err(|_| McpError::Transport(format!("`{method}` timed out")))?;
+                result.map_err(|_| McpError::Transport("stream closed".into()))?
+            }
+        }
+    }
+
+    async fn notify(&self, method: &str, params: Value, version: &str) -> Result<(), McpError> {
+        self.post(&message(None, method, Some(params)), version)
+            .await?;
+        Ok(())
+    }
+
+    async fn open_stream(
+        &self,
+        method: &str,
+        params: Value,
+        version: &str,
+    ) -> Result<u64, McpError> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let body = message(Some(id), method, Some(params));
+        if let Posted::Value(value) = self.post(&body, version).await? {
+            // A non-streaming server closed the subscription immediately.
+            let _ = parse_response(value);
+        }
+        Ok(id)
+    }
+
+    async fn push(&self) -> Option<Push> {
+        self.pushes.lock().await.recv().await
+    }
+
+    fn is_alive(&self) -> bool {
+        self.alive.load(Ordering::Relaxed)
+    }
+}
+
+/// Split one complete SSE event (terminated by a blank line) off `buffer`.
+fn take_sse_event(buffer: &mut String) -> Option<String> {
+    let end = buffer.find("\n\n")?;
+    let event = buffer[..end].to_string();
+    buffer.drain(..end + 2);
+    Some(event)
+}
+
+/// The `data:` payloads of an SSE event, ignoring comments and other fields.
+fn sse_data(event: &str) -> Vec<String> {
+    event
+        .lines()
+        .filter_map(|line| line.strip_prefix("data:"))
+        .map(|data| data.trim().to_string())
+        .filter(|data| !data.is_empty())
+        .collect()
 }
 
 /// Connect to a server and select a protocol era.
 async fn connect(server: &McpServer, cwd: &Path) -> Result<Client, McpError> {
-    let transport = if let Some(command) = &server.command {
+    let transport: Arc<dyn Transport> = if let Some(command) = &server.command {
         let spec = CommandSpec {
             program: command.clone(),
             args: server.args.clone(),
             env: expand_map(&server.env),
             cwd: Some(cwd.to_path_buf()),
         };
-        Transport::Stdio(
+        Arc::new(StdioTransport::new(
             Connection::spawn(&spec).map_err(|err| McpError::Transport(err.to_string()))?,
-        )
+        ))
     } else if let Some(url) = &server.url {
-        Transport::Http(HttpTransport::new(
+        Arc::new(HttpTransport::new(
             expand_env(url),
             expand_map(&server.headers),
         ))
@@ -261,12 +556,12 @@ async fn connect(server: &McpServer, cwd: &Path) -> Result<Client, McpError> {
 }
 
 /// Probe with `server/discover`, falling back to the legacy handshake.
-async fn negotiate(transport: &Transport) -> Result<Era, McpError> {
+async fn negotiate(transport: &Arc<dyn Transport>) -> Result<Era, McpError> {
     let probe = transport
-        .call_with_timeout(
+        .call(
             "server/discover",
-            Some(modern_params(json!({}))),
-            Some(MODERN_VERSION),
+            modern_params(json!({})),
+            MODERN_VERSION,
             PROBE_TIMEOUT,
         )
         .await;
@@ -314,20 +609,21 @@ async fn negotiate(transport: &Transport) -> Result<Era, McpError> {
 }
 
 /// Run the legacy `initialize` handshake.
-async fn initialize_legacy(transport: &Transport) -> Result<(), McpError> {
+async fn initialize_legacy(transport: &Arc<dyn Transport>) -> Result<(), McpError> {
     transport
         .call(
             "initialize",
-            Some(json!({
+            json!({
                 "protocolVersion": LEGACY_VERSION,
                 "capabilities": {},
                 "clientInfo": client_info()
-            })),
-            Some(LEGACY_VERSION),
+            }),
+            LEGACY_VERSION,
+            PROBE_TIMEOUT,
         )
         .await?;
     let _ = transport
-        .notify("notifications/initialized", None, Some(LEGACY_VERSION))
+        .notify("notifications/initialized", Value::Null, LEGACY_VERSION)
         .await;
     Ok(())
 }
@@ -538,111 +834,6 @@ impl Tool for McpTool {
     }
 }
 
-/// A streamable-HTTP MCP transport.
-struct HttpTransport {
-    client: reqwest::Client,
-    url: String,
-    headers: BTreeMap<String, String>,
-    session: Mutex<Option<String>>,
-    next_id: AtomicU64,
-}
-
-impl HttpTransport {
-    fn new(url: String, headers: BTreeMap<String, String>) -> Self {
-        Self {
-            client: reqwest::Client::new(),
-            url,
-            headers,
-            session: Mutex::new(None),
-            next_id: AtomicU64::new(1),
-        }
-    }
-
-    /// POST a JSON-RPC message, returning the parsed response body if any.
-    async fn send(&self, body: Value, version: Option<&str>) -> Result<Option<Value>, McpError> {
-        let mut request = self
-            .client
-            .post(&self.url)
-            .header("content-type", "application/json")
-            .header("accept", "application/json, text/event-stream")
-            .json(&body);
-        if let Some(version) = version {
-            request = request.header("mcp-protocol-version", version);
-        }
-        for (key, value) in &self.headers {
-            request = request.header(key, value);
-        }
-        if let Some(session) = self.session.lock().await.clone() {
-            request = request.header("mcp-session-id", session);
-        }
-
-        let response = request
-            .send()
-            .await
-            .map_err(|err| McpError::Transport(err.to_string()))?;
-        if let Some(session) = response.headers().get("mcp-session-id")
-            && let Ok(session) = session.to_str()
-        {
-            *self.session.lock().await = Some(session.to_string());
-        }
-        let status = response.status();
-        let event_stream = response
-            .headers()
-            .get("content-type")
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| value.contains("text/event-stream"));
-        let text = response
-            .text()
-            .await
-            .map_err(|err| McpError::Transport(err.to_string()))?;
-
-        if text.trim().is_empty() {
-            if status.is_success() {
-                return Ok(None);
-            }
-            return Err(McpError::Transport(format!("HTTP {status}")));
-        }
-        let value = if event_stream {
-            first_sse_json(&text).ok_or_else(|| McpError::Transport("empty SSE stream".into()))?
-        } else {
-            serde_json::from_str(&text).map_err(|err| McpError::Transport(err.to_string()))?
-        };
-        // A JSON-RPC error body is returned even on a 4xx status.
-        if value.get("error").is_some() {
-            return Ok(Some(value));
-        }
-        if !status.is_success() {
-            return Err(McpError::Transport(format!("HTTP {status}")));
-        }
-        Ok(Some(value))
-    }
-
-    async fn call(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        version: Option<&str>,
-    ) -> Result<Value, McpError> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let body = message(Some(id), method, params);
-        let response = self
-            .send(body, version)
-            .await?
-            .ok_or_else(|| McpError::Transport(format!("no response to `{method}`")))?;
-        parse_response(response)
-    }
-
-    async fn notify(
-        &self,
-        method: &str,
-        params: Option<Value>,
-        version: Option<&str>,
-    ) -> Result<(), McpError> {
-        self.send(message(None, method, params), version).await?;
-        Ok(())
-    }
-}
-
 /// Build a JSON-RPC request (`id` some) or notification (`id` none).
 fn message(id: Option<u64>, method: &str, params: Option<Value>) -> Value {
     let mut object = serde_json::Map::new();
@@ -655,6 +846,15 @@ fn message(id: Option<u64>, method: &str, params: Option<Value>) -> Value {
         object.insert("params".into(), params);
     }
     Value::Object(object)
+}
+
+/// Map a transport JSON-RPC error onto [`McpError`].
+fn server_error(error: RpcError) -> McpError {
+    McpError::Server {
+        code: error.code,
+        message: error.message,
+        data: error.data,
+    }
 }
 
 /// Extract the result from a JSON-RPC response, or surface its error.
@@ -671,19 +871,6 @@ fn parse_response(value: Value) -> Result<Value, McpError> {
         });
     }
     Ok(value.get("result").cloned().unwrap_or(Value::Null))
-}
-
-/// The first JSON payload in an SSE body.
-fn first_sse_json(text: &str) -> Option<Value> {
-    for line in text.lines() {
-        let Some(data) = line.strip_prefix("data:") else {
-            continue;
-        };
-        if let Ok(value) = serde_json::from_str::<Value>(data.trim()) {
-            return Some(value);
-        }
-    }
-    None
 }
 
 #[cfg(test)]
@@ -707,11 +894,13 @@ mod tests {
     }
 
     #[test]
-    fn parses_the_first_sse_payload() {
-        let body =
-            "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"ok\":true}}\n\n";
-        assert_eq!(first_sse_json(body).unwrap()["result"]["ok"], json!(true));
-        assert!(first_sse_json("no data here").is_none());
+    fn parses_sse_events_and_data() {
+        let mut buffer = String::from("data: {\"a\":1}\n\ndata: 2\n\n");
+        let first = take_sse_event(&mut buffer).unwrap();
+        assert_eq!(sse_data(&first), ["{\"a\":1}"]);
+        let second = take_sse_event(&mut buffer).unwrap();
+        assert_eq!(sse_data(&second), ["2"]);
+        assert_eq!(sse_data(": keep-alive"), Vec::<String>::new());
     }
 
     #[test]
@@ -737,7 +926,7 @@ mod tests {
         );
 
         let long = exposed_tool_name("server", &"tool".repeat(40));
-        assert!(long.len() <= MAX_TOOL_NAME, "{}", long.len());
+        assert!(long.len() <= MAX_TOOL_NAME, "{long}");
         assert_ne!(
             long,
             exposed_tool_name("server", &format!("{}x", "tool".repeat(40)))
@@ -765,8 +954,8 @@ mod tests {
         );
     }
 
-    /// A fake server that answers the given era's methods over a duplex.
-    fn fake_server(raw: &Value) -> (Transport, tokio::task::JoinHandle<()>) {
+    /// A fake server that answers the methods in `raw` over a duplex.
+    fn fake_server(raw: &Value) -> (Arc<dyn Transport>, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
         let (client_read, server_write) = tokio::io::duplex(8192);
@@ -793,7 +982,10 @@ mod tests {
             }
         });
         (
-            Transport::Stdio(Connection::duplex(client_read, client_write)),
+            Arc::new(StdioTransport::new(Connection::duplex(
+                client_read,
+                client_write,
+            ))),
             handle,
         )
     }
@@ -842,6 +1034,42 @@ mod tests {
         server.abort();
     }
 
+    #[tokio::test]
+    async fn rejects_a_modern_server_without_our_version() {
+        let replies = json!({
+            "server/discover": {
+                "error": { "code": UNSUPPORTED_VERSION, "message": "nope", "data": { "supported": ["2025-11-25"] } }
+            }
+        });
+        let (transport, server) = fake_server(&replies);
+        let error = negotiate(&transport).await.unwrap_err();
+        assert!(matches!(error, McpError::Config(_)));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pushes_server_notifications() {
+        use tokio::io::AsyncWriteExt;
+
+        let (client_read, server_write) = tokio::io::duplex(4096);
+        let (_server_read, client_write) = tokio::io::duplex(4096);
+        let mut out = server_write;
+        out.write_all(
+            b"{\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\",\"params\":{\"_meta\":{\"io.modelcontextprotocol/subscriptionId\":1}}}\n",
+        )
+        .await
+        .unwrap();
+        out.flush().await.unwrap();
+
+        let transport = StdioTransport::new(Connection::duplex(client_read, client_write));
+        let push = transport.push().await.unwrap();
+        assert_eq!(push.method, "notifications/tools/list_changed");
+        assert_eq!(
+            push.params["_meta"]["io.modelcontextprotocol/subscriptionId"],
+            json!(1)
+        );
+    }
+
     /// End-to-end over a real subprocess, exercising `Connection::spawn`.
     #[cfg(unix)]
     #[tokio::test]
@@ -880,18 +1108,5 @@ done
         assert_eq!(tools[0].name, "ping");
         let result = call_tool(&client, "ping", &json!({})).await;
         assert_eq!(result.content[0].as_text().unwrap(), "pong");
-    }
-
-    #[tokio::test]
-    async fn rejects_a_modern_server_without_our_version() {
-        let replies = json!({
-            "server/discover": {
-                "error": { "code": UNSUPPORTED_VERSION, "message": "nope", "data": { "supported": ["2025-11-25"] } }
-            }
-        });
-        let (transport, server) = fake_server(&replies);
-        let error = negotiate(&transport).await.unwrap_err();
-        assert!(matches!(error, McpError::Config(_)));
-        server.abort();
     }
 }

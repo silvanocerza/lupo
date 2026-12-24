@@ -102,13 +102,14 @@ impl Connection {
             .await
     }
 
-    /// Call a method and await its result within `timeout`.
-    pub async fn call_with_timeout(
+    /// Send a request and return its id together with a receiver for its
+    /// response. Use this for long-lived requests (`subscriptions/listen`),
+    /// whose id is the subscription id.
+    pub async fn start(
         &self,
         method: &str,
         params: Option<Value>,
-        timeout: Duration,
-    ) -> Result<Value, RpcError> {
+    ) -> Result<(u64, oneshot::Receiver<Result<Value, RpcError>>), RpcError> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(id, tx);
@@ -123,6 +124,17 @@ impl Connection {
             self.pending.lock().await.remove(&id);
             return Err(RpcError::transport("connection closed"));
         }
+        Ok((id, rx))
+    }
+
+    /// Call a method and await its result within `timeout`.
+    pub async fn call_with_timeout(
+        &self,
+        method: &str,
+        params: Option<Value>,
+        timeout: Duration,
+    ) -> Result<Value, RpcError> {
+        let (id, rx) = self.start(method, params).await?;
 
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(result)) => result,
