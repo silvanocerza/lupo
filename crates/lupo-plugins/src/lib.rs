@@ -17,6 +17,7 @@ mod hooks;
 pub mod jsonrpc;
 mod manifest;
 mod mcp;
+mod mcp_oauth;
 mod memory;
 mod permissions;
 mod plugin;

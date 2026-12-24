@@ -23,13 +23,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use lupo_core::{Mcp, McpExposure, McpServer, ToolDefinition};
+use lupo_core::{Mcp, McpAuth, McpExposure, McpServer, ToolDefinition};
 use lupo_tools::{Exposure, Tool, ToolContext, ToolRegistry, ToolResult};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::jsonrpc::RpcError;
 use crate::manifest::CommandSpec;
+use crate::mcp_oauth::{self, TokenStore, Tokens};
 use crate::plugin::{Plugin, PluginApi, PluginResult};
 use crate::rpc::{Connection, Incoming};
 
@@ -73,14 +74,17 @@ pub enum McpError {
 pub struct McpPlugin {
     config: Mcp,
     cwd: PathBuf,
+    config_dir: PathBuf,
 }
 
 impl McpPlugin {
-    /// Connect to the configured servers, running stdio servers in `cwd`.
-    pub fn new(config: Mcp, cwd: impl Into<PathBuf>) -> Self {
+    /// Connect to the configured servers, running stdio servers in `cwd` and
+    /// storing OAuth tokens under `config_dir`.
+    pub fn new(config: Mcp, cwd: impl Into<PathBuf>, config_dir: impl Into<PathBuf>) -> Self {
         Self {
             config,
             cwd: cwd.into(),
+            config_dir: config_dir.into(),
         }
     }
 }
@@ -99,8 +103,15 @@ impl Plugin for McpPlugin {
                 tracing::warn!(server = %name, "skipping MCP server: disabled or misconfigured");
                 continue;
             }
-            if let Err(err) =
-                Server::start(name, server, &self.cwd, registry.clone(), owner.clone()).await
+            if let Err(err) = Server::start(
+                name,
+                server,
+                &self.cwd,
+                &self.config_dir,
+                registry.clone(),
+                owner.clone(),
+            )
+            .await
             {
                 tracing::warn!(server = %name, error = %err, "failed to start MCP server");
             }
@@ -117,6 +128,7 @@ struct Server {
     /// The config, kept so the transport can be re-created on reconnect.
     config: McpServer,
     cwd: PathBuf,
+    config_dir: PathBuf,
     /// The current connection; replaced on reconnect.
     client: Mutex<Arc<Client>>,
     registry: Arc<ToolRegistry>,
@@ -142,15 +154,17 @@ impl Server {
         name: &str,
         config: &McpServer,
         cwd: &Path,
+        config_dir: &Path,
         registry: Arc<ToolRegistry>,
         owner: String,
     ) -> Result<Arc<Self>, McpError> {
-        let client = Arc::new(connect(config, cwd).await?);
+        let client = Arc::new(connect(config, cwd, name, config_dir).await?);
         let server = Arc::new(Self {
             name: name.to_string(),
             exposure: exposure(config.exposure),
             config: config.clone(),
             cwd: cwd.to_path_buf(),
+            config_dir: config_dir.to_path_buf(),
             client: Mutex::new(client),
             registry,
             owner,
@@ -250,7 +264,8 @@ impl Server {
 
     /// Replace the transport, dropping every cache that may be stale.
     async fn reconnect(&self) -> Result<(), McpError> {
-        let client = Arc::new(connect(&self.config, &self.cwd).await?);
+        let client =
+            Arc::new(connect(&self.config, &self.cwd, &self.name, &self.config_dir).await?);
         *self.client.lock().await = client;
         self.resources.lock().await.clear();
         self.resource_lists.lock().await.clear();
@@ -821,30 +836,40 @@ enum Posted {
 }
 
 /// A streamable-HTTP MCP transport.
+/// OAuth state for an HTTP server.
+struct Auth {
+    server: String,
+    config: McpServer,
+    store: TokenStore,
+    tokens: Mutex<Option<Tokens>>,
+}
+
 struct HttpTransport {
     client: reqwest::Client,
     url: String,
     headers: BTreeMap<String, String>,
+    auth: Option<Arc<Auth>>,
     next_id: AtomicU64,
     sender: mpsc::UnboundedSender<Push>,
     pushes: Mutex<mpsc::UnboundedReceiver<Push>>,
 }
 
 impl HttpTransport {
-    fn new(url: String, headers: BTreeMap<String, String>) -> Self {
+    fn new(url: String, headers: BTreeMap<String, String>, auth: Option<Arc<Auth>>) -> Self {
         let (sender, pushes) = mpsc::unbounded_channel();
         Self {
             client: reqwest::Client::new(),
             url,
             headers,
+            auth,
             next_id: AtomicU64::new(1),
             sender,
             pushes: Mutex::new(pushes),
         }
     }
 
-    /// POST a message. Every POST carries `MCP-Protocol-Version`.
-    async fn post(&self, body: &Value, version: &str) -> Result<Posted, McpError> {
+    /// Build and send a POST, attaching the bearer token when one is known.
+    async fn send(&self, body: &Value, version: &str) -> Result<reqwest::Response, McpError> {
         let mut request = self
             .client
             .post(&self.url)
@@ -855,11 +880,97 @@ impl HttpTransport {
         for (key, value) in &self.headers {
             request = request.header(key, value);
         }
-
-        let response = request
+        if let Some(auth) = &self.auth
+            && let Some(token) = self.bearer(auth).await
+        {
+            request = request.header("authorization", format!("Bearer {token}"));
+        }
+        request
             .send()
             .await
-            .map_err(|err| McpError::Transport(err.to_string()))?;
+            .map_err(|err| McpError::Transport(err.to_string()))
+    }
+
+    /// The cached bearer token, loading it from disk once.
+    async fn bearer(&self, auth: &Auth) -> Option<String> {
+        let mut cached = auth.tokens.lock().await;
+        if cached.is_none() {
+            *cached = auth.store.load();
+        }
+        let tokens = cached.as_ref()?;
+        (!tokens.is_expired()).then(|| tokens.access_token.clone())
+    }
+
+    /// Obtain a token: refresh if possible, otherwise run the full flow.
+    async fn authorize(
+        &self,
+        auth: &Auth,
+        challenge: &mcp_oauth::Challenge,
+        extra_scope: Option<&str>,
+    ) -> Result<(), McpError> {
+        let existing = {
+            let mut cached = auth.tokens.lock().await;
+            if cached.is_none() {
+                *cached = auth.store.load();
+            }
+            cached.clone()
+        };
+        if extra_scope.is_none()
+            && let Some(tokens) = &existing
+            && tokens.refresh_token.is_some()
+            && let Ok(refreshed) = mcp_oauth::refresh(tokens, &auth.config).await
+        {
+            let _ = auth.store.save(&refreshed);
+            *auth.tokens.lock().await = Some(refreshed);
+            return Ok(());
+        }
+        let tokens = mcp_oauth::authorize(
+            &auth.server,
+            &auth.config,
+            &auth.store,
+            challenge,
+            extra_scope,
+        )
+        .await
+        .map_err(|err| McpError::Transport(err.to_string()))?;
+        *auth.tokens.lock().await = Some(tokens);
+        Ok(())
+    }
+
+    /// POST a message, authorizing on `401`.
+    ///
+    /// Every POST carries `MCP-Protocol-Version`.
+    async fn post(&self, body: &Value, version: &str) -> Result<Posted, McpError> {
+        if let Some(auth) = &self.auth
+            && auth.config.auth == McpAuth::Oauth
+            && self.bearer(auth).await.is_none()
+        {
+            self.authorize(auth, &mcp_oauth::Challenge::default(), None)
+                .await?;
+        }
+
+        let mut response = self.send(body, version).await?;
+        let unauthorized = response.status() == reqwest::StatusCode::UNAUTHORIZED;
+        let step_up = response.status() == reqwest::StatusCode::FORBIDDEN;
+        if (unauthorized || step_up)
+            && let Some(auth) = &self.auth
+        {
+            let challenge = mcp_oauth::parse_challenge(&www_authenticate(&response));
+            if !step_up || challenge.error.as_deref() == Some("insufficient_scope") {
+                let previous = auth
+                    .tokens
+                    .lock()
+                    .await
+                    .as_ref()
+                    .and_then(|tokens| tokens.scope.clone());
+                let extra = step_up.then(|| {
+                    mcp_oauth::union_scope(challenge.scope.as_deref(), previous.as_deref())
+                        .unwrap_or_default()
+                });
+                self.authorize(auth, &challenge, extra.as_deref()).await?;
+                response = self.send(body, version).await?;
+            }
+        }
         let status = response.status();
         let event_stream = response
             .headers()
@@ -1013,7 +1124,12 @@ fn sse_data(event: &str) -> Vec<String> {
 }
 
 /// Connect to a server and select a protocol era.
-async fn connect(server: &McpServer, cwd: &Path) -> Result<Client, McpError> {
+async fn connect(
+    server: &McpServer,
+    cwd: &Path,
+    name: &str,
+    config_dir: &Path,
+) -> Result<Client, McpError> {
     let transport: Arc<dyn Transport> = if let Some(command) = &server.command {
         let spec = CommandSpec {
             program: command.clone(),
@@ -1025,9 +1141,18 @@ async fn connect(server: &McpServer, cwd: &Path) -> Result<Client, McpError> {
             Connection::spawn(&spec).map_err(|err| McpError::Transport(err.to_string()))?,
         ))
     } else if let Some(url) = &server.url {
+        let auth = (server.auth != McpAuth::None).then(|| {
+            Arc::new(Auth {
+                server: name.to_string(),
+                config: server.clone(),
+                store: TokenStore::new(config_dir, name),
+                tokens: Mutex::new(None),
+            })
+        });
         Arc::new(HttpTransport::new(
             expand_env(url),
             expand_map(&server.headers),
+            auth,
         ))
     } else {
         return Err(McpError::Config("no command or url".into()));
@@ -1321,6 +1446,16 @@ impl Tool for McpTool {
     }
 }
 
+/// The `WWW-Authenticate` header of a response, if any.
+fn www_authenticate(response: &reqwest::Response) -> String {
+    response
+        .headers()
+        .get("www-authenticate")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("")
+        .to_string()
+}
+
 /// Build a JSON-RPC request (`id` some) or notification (`id` none).
 fn message(id: Option<u64>, method: &str, params: Option<Value>) -> Value {
     let mut object = serde_json::Map::new();
@@ -1592,7 +1727,9 @@ done
             command: Some(script.to_string_lossy().into_owned()),
             ..McpServer::default()
         };
-        let client = connect(&server, dir.path()).await.unwrap();
+        let client = connect(&server, dir.path(), "files", dir.path())
+            .await
+            .unwrap();
         assert_eq!(client.era, Era::Modern);
 
         let tools = list_tools(&client).await.unwrap();
@@ -1606,6 +1743,7 @@ done
         Server::start(
             "files",
             &server,
+            dir.path(),
             dir.path(),
             registry.clone(),
             "builtin:mcp".to_string(),

@@ -332,7 +332,11 @@ async fn load_plugins(
         ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
         (
             "mcp",
-            Arc::new(McpPlugin::new(settings.mcp.clone(), cwd.clone())),
+            Arc::new(McpPlugin::new(
+                settings.mcp.clone(),
+                cwd.clone(),
+                paths.config_dir.clone(),
+            )),
         ),
         (
             "permissions",

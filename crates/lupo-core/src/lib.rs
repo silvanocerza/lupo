@@ -16,8 +16,8 @@ pub use message::{
 pub use model::{Model, ThinkingLevel};
 pub use paths::Paths;
 pub use settings::{
-    HookConfig, Mcp, McpExposure, McpServer, PermissionMode, Permissions, Plugins, ProviderConfig,
-    Settings, SettingsError,
+    HookConfig, Mcp, McpAuth, McpExposure, McpServer, PermissionMode, Permissions, Plugins,
+    ProviderConfig, Settings, SettingsError,
 };
 pub use substitution::{split_arguments, substitute};
 pub use tool::ToolDefinition;

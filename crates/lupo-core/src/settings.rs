@@ -67,6 +67,26 @@ pub struct McpServer {
     /// Whether to connect at startup (default true).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
+    /// OAuth client id, when the server is pre-registered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    /// OAuth scopes to request (blank = the challenge or `scopes_supported`).
+    pub scopes: Vec<String>,
+    /// Authorization behaviour for an HTTP server.
+    pub auth: McpAuth,
+}
+
+/// How `builtin:mcp` authorizes an HTTP server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum McpAuth {
+    /// Authorize automatically when the server answers `401`.
+    #[default]
+    Auto,
+    /// Always authorize before the first request.
+    Oauth,
+    /// Never authorize.
+    None,
 }
 
 impl McpServer {
