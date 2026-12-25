@@ -335,9 +335,11 @@ should never happen unless asked. **Status:** implemented.
 The **worker** owns the trigger: between turns, when the estimated history size
 passes the threshold, it hands the history to a `Compactor` (defined in
 `lupo-ai`, because summarizing needs a provider). The threshold defaults to the
-model's `context_window` minus its output reserve (`max_tokens`), so a small
-window compacts sooner; `[compaction].threshold_tokens` overrides it.
-`builtin:compaction`
+model's `context_window` minus its output reserve (`max_tokens`); both come from
+`[models.<id>]` when set, and `[compaction].threshold_tokens` overrides the
+threshold. The size is the provider-reported `prompt_tokens` of the last request
+(usage is requested on every call), falling back to an estimate only when a
+server omits it. `builtin:compaction`
 is the default `Compactor`: it asks the session's own model to summarize the
 older turns, returning the summary and the `keep_recent` messages to keep.
 Plugins contribute a compactor with `PluginApi::register_compactor`. `/compact`

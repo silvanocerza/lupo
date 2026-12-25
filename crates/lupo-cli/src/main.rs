@@ -179,13 +179,14 @@ async fn main() -> Result<()> {
         )
     })?;
 
+    let overrides = settings.models.get(model_id).cloned().unwrap_or_default();
     let model = Model {
         provider: provider_name.to_string(),
         id: model_id.to_string(),
         name: model_id.to_string(),
-        context_window: 128_000,
-        max_tokens: 16_384,
-        reasoning: false,
+        context_window: overrides.context_window.unwrap_or(128_000),
+        max_tokens: overrides.max_tokens.unwrap_or(16_384),
+        reasoning: overrides.reasoning.unwrap_or(false),
     };
     let model_label = format!("{provider_name}/{model_id}");
 
@@ -465,7 +466,11 @@ async fn run_agent(
             lupo_tui::Input::Compact => {
                 match &compaction {
                     Some(compaction) => {
-                        compact(compaction, &mut agent, &store, &session, &events).await
+                        if let Some(entry) =
+                            compact(compaction, &mut agent, &store, &session, &events).await
+                        {
+                            parent = Some(entry);
+                        }
                     }
                     None => {
                         let _ = events.send(AgentEvent::Error("compaction is not enabled".into()));
@@ -476,14 +481,28 @@ async fn run_agent(
             }
         };
         let before = agent.messages().len();
+        let snapshot = agent.messages().to_vec();
         let message = Message::User(UserMessage {
             content: vec![ContentBlock::text(text)],
             timestamp: now_millis(),
         });
+        let mut last_input: Option<u64> = None;
         let mut emit = |event| {
+            if let AgentEvent::Usage(usage) = &event {
+                last_input = Some(usage.input);
+            }
             let _ = events.send(event);
         };
         let result = agent.run(message, &mut emit).await;
+
+        if let Err(err) = result {
+            // A failed turn is not persisted: drop whatever it appended so the
+            // in-memory history stays in step with the store.
+            agent.set_messages(snapshot);
+            let _ = events.send(AgentEvent::Error(err.to_string()));
+            let _ = events.send(AgentEvent::Done);
+            continue;
+        }
 
         // Persist whatever the turn added (the user message, the assistant
         // message, and any tool results).
@@ -498,14 +517,16 @@ async fn run_agent(
             }
         }
 
-        if let Err(err) = result {
-            let _ = events.send(AgentEvent::Error(err.to_string()));
-            let _ = events.send(AgentEvent::Done);
-        } else if let Some(compaction) = &compaction
-            && compaction.needed(&agent)
+        // Compact between turns, so the persisted entries are complete. The size
+        // is the provider-reported prompt tokens, when available.
+        if let Some(compaction) = &compaction
+            && compaction.needed(last_input, &agent)
         {
-            // Compact between turns, so the persisted entries are complete.
-            compact(compaction, &mut agent, &store, &session, &events).await;
+            // Chain the next message from the compaction entry, so it stays on
+            // the branch instead of forking around it.
+            if let Some(entry) = compact(compaction, &mut agent, &store, &session, &events).await {
+                parent = Some(entry);
+            }
         }
     }
 }
@@ -517,14 +538,16 @@ async fn compact(
     store: &Store,
     session: &str,
     events: &UnboundedSender<AgentEvent>,
-) {
+) -> Option<String> {
     match compaction.run(agent, store, session).await {
-        Ok(messages) => {
+        Ok((entry, messages)) => {
             let _ = events.send(AgentEvent::History(messages));
+            Some(entry)
         }
         Err(err) => {
             let _ = events.send(AgentEvent::Error(format!("compaction failed: {err}")));
             let _ = events.send(AgentEvent::Done);
+            None
         }
     }
 }
@@ -539,18 +562,21 @@ struct Compaction {
 }
 
 impl Compaction {
-    /// Whether the history has grown past the threshold.
-    fn needed(&self, agent: &Agent) -> bool {
-        estimated_tokens(agent.messages()) > self.threshold
+    /// Whether the history should be compacted. Prefers the provider-reported
+    /// prompt tokens of the last request, falling back to an estimate.
+    fn needed(&self, last_input: Option<u64>, agent: &Agent) -> bool {
+        let size = last_input.unwrap_or_else(|| estimated_tokens(agent.messages()));
+        size > self.threshold
     }
 
-    /// Summarize the older history, record it, and reload the messages.
+    /// Summarize the older history, record it, and reload the messages. Returns
+    /// the compaction entry id, which becomes the parent of the next message.
     async fn run(
         &self,
         agent: &mut Agent,
         store: &Store,
         session: &str,
-    ) -> Result<Vec<Message>, String> {
+    ) -> Result<(String, Vec<Message>), String> {
         let context = CompactContext {
             provider: self.provider.as_ref(),
             model: self.model.clone(),
@@ -561,7 +587,7 @@ impl Compaction {
             .compact(agent.messages().to_vec(), context)
             .await
             .map_err(|err| err.to_string())?;
-        store
+        let entry = store
             .compact(session, &compacted.summary, compacted.kept.len())
             .await
             .map_err(|err| err.to_string())?;
@@ -570,7 +596,7 @@ impl Compaction {
             .await
             .map_err(|err| err.to_string())?;
         agent.set_messages(messages.clone());
-        Ok(messages)
+        Ok((entry, messages))
     }
 }
 

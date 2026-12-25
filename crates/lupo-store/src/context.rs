@@ -377,4 +377,22 @@ mod tests {
         assert_eq!(texts(&messages)[0], "summary");
         assert_eq!(texts(&messages)[1..], ["three"]);
     }
+
+    #[tokio::test]
+    async fn appending_after_compaction_keeps_the_summary() {
+        let (_dir, store, session) = setup().await;
+
+        // Chain the next message from the compaction entry, as the worker does.
+        // Forking from the pre-compaction leaf instead would put the compaction
+        // entry off the branch, dropping the summary.
+        let entry = store.compact(&session.id, "summary", 1).await.unwrap();
+        store
+            .append_message(&session.id, Some(&entry), &user("four"))
+            .await
+            .unwrap();
+
+        let messages = store.context(&session.id).await.unwrap();
+        assert_eq!(messages[0].role(), "system");
+        assert_eq!(texts(&messages), ["summary", "three", "four"]);
+    }
 }

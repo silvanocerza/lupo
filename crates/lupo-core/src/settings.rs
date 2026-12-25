@@ -40,6 +40,23 @@ pub struct Settings {
     pub web: Web,
     /// Context compaction for `builtin:compaction`.
     pub compaction: Compaction,
+    /// Per-model overrides, keyed by model id (the part after `provider/`).
+    pub models: BTreeMap<String, ModelConfig>,
+}
+
+/// Per-model overrides.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ModelConfig {
+    /// Context window in tokens.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    /// Output token cap.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_tokens: Option<u64>,
+    /// Whether the model supports reasoning.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
 }
 
 /// Context compaction settings.

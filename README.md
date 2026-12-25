@@ -91,6 +91,12 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # api_key = "${BRAVE_API_KEY}"
 # results = 5
 
+# Optional: per-model overrides, keyed by the id after `provider/`.
+# [models.gpt-4o]
+# context_window = 128000
+# max_tokens = 16384
+# reasoning = false
+
 # Optional: compaction. The agent summarizes the older turns once the history
 # passes the model's context window minus its output reserve.
 # [compaction]
