@@ -275,6 +275,7 @@ mod tests {
             "permissions",
             "builtin:permissions",
             std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         PermissionsPlugin::new(Permissions::default())
             .init(&mut api)
@@ -300,6 +301,7 @@ mod tests {
             "permissions",
             "builtin:permissions",
             std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         PermissionsPlugin::new(config(PermissionMode::Bypass, &[], &[], &["bash"]))
             .init(&mut api)

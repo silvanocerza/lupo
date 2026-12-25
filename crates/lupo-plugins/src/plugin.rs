@@ -4,9 +4,9 @@
 //! registers its contributions: event handlers, model providers, tools, and
 //! slash commands today, with resources added as those subsystems land.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use lupo_ai::Provider;
+use lupo_ai::{Compactor, Provider};
 use lupo_tools::{Tool, ToolRegistry};
 
 use crate::bus::EventHandler;
@@ -24,6 +24,9 @@ pub(crate) type Providers = Vec<Arc<dyn Provider>>;
 /// Slash commands contributed by a plugin.
 pub(crate) type Commands = Vec<Command>;
 
+/// Compactors contributed by a plugin (the last one wins).
+pub(crate) type Compactors = Arc<Mutex<Vec<Arc<dyn Compactor>>>>;
+
 /// A plugin loaded in-process.
 #[async_trait::async_trait]
 pub trait Plugin: Send + Sync {
@@ -39,6 +42,7 @@ pub struct PluginApi {
     name: String,
     owner: String,
     tools: Arc<ToolRegistry>,
+    compactors: Compactors,
     handlers: EventHandlers,
     providers: Providers,
     commands: Commands,
@@ -49,11 +53,13 @@ impl PluginApi {
         name: impl Into<String>,
         owner: impl Into<String>,
         tools: Arc<ToolRegistry>,
+        compactors: Compactors,
     ) -> Self {
         Self {
             name: name.into(),
             owner: owner.into(),
             tools,
+            compactors,
             handlers: Vec::new(),
             providers: Vec::new(),
             commands: Vec::new(),
@@ -96,6 +102,13 @@ impl PluginApi {
     /// Contribute a slash command.
     pub fn register_command(&mut self, command: Command) {
         self.commands.push(command);
+    }
+
+    /// Contribute a context compactor.
+    pub fn register_compactor(&mut self, compactor: Arc<dyn Compactor>) {
+        if let Ok(mut compactors) = self.compactors.lock() {
+            compactors.push(compactor);
+        }
     }
 
     pub(crate) fn into_parts(self) -> (EventHandlers, Providers, Commands) {

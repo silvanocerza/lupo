@@ -106,6 +106,28 @@ impl Store {
             .collect())
     }
 
+    /// Append a compaction entry that keeps the last `keep_recent` message
+    /// entries, summarizing everything before them.
+    pub async fn compact(
+        &self,
+        session: &str,
+        summary: &str,
+        keep_recent: usize,
+    ) -> Result<String, StoreError> {
+        let entries = self.branch_entries(session).await?;
+        let messages: Vec<&str> = entries
+            .iter()
+            .filter(|entry| entry.kind == "message")
+            .map(|entry| entry.id.as_str())
+            .collect();
+        let first_kept = messages
+            .len()
+            .checked_sub(keep_recent)
+            .map(|index| messages[index].to_string());
+        self.add_compaction(session, summary, first_kept.as_deref(), None)
+            .await
+    }
+
     /// Append a compaction entry summarizing earlier context.
     pub async fn add_compaction(
         &self,
@@ -342,6 +364,17 @@ mod tests {
         let messages = store.context(&session.id).await.unwrap();
         assert_eq!(messages[0].role(), "system");
         assert_eq!(texts(&messages)[0], "earlier context");
+        assert_eq!(texts(&messages)[1..], ["three"]);
+    }
+
+    #[tokio::test]
+    async fn compact_keeps_the_recent_messages() {
+        let (_dir, store, session) = setup().await;
+        store.compact(&session.id, "summary", 1).await.unwrap();
+
+        let messages = store.context(&session.id).await.unwrap();
+        assert_eq!(messages[0].role(), "system");
+        assert_eq!(texts(&messages)[0], "summary");
         assert_eq!(texts(&messages)[1..], ["three"]);
     }
 }

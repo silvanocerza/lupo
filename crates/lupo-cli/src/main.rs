@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
+use lupo_ai::{CompactContext, Compactor, Provider};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
-    ClaudeCompatPlugin, CommandsPlugin, Discovery, HooksPlugin, McpPlugin, MemoryPlugin,
-    PermissionsPlugin, PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore, WebPlugin,
+    ClaudeCompatPlugin, CommandsPlugin, CompactionPlugin, Discovery, HooksPlugin, McpPlugin,
+    MemoryPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore,
+    WebPlugin,
 };
 use lupo_store::Store;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -145,6 +147,7 @@ async fn main() -> Result<()> {
     }
 
     let tools = plugins.tools();
+    let compactor = plugins.compactor();
     let bus = Arc::new(plugins.build_bus());
     let commands: Vec<lupo_tui::CommandInfo> = plugins
         .commands()
@@ -209,6 +212,21 @@ async fn main() -> Result<()> {
         registry: tools.clone(),
         cwd: cwd.clone(),
     });
+    let compaction = compactor.map(|compactor| {
+        // Compact before the model's window fills up: the window minus the output
+        // reserve, unless a threshold is configured.
+        let threshold = settings
+            .compaction
+            .threshold_override()
+            .unwrap_or_else(|| model.context_window.saturating_sub(model.max_tokens));
+        Arc::new(Compaction {
+            compactor,
+            provider: provider.clone(),
+            model: model.clone(),
+            threshold,
+            keep_recent: settings.compaction.keep_recent(),
+        })
+    });
     let (approval_tx, approval_rx) = mpsc::unbounded_channel();
     let mut agent = Agent::new(model, provider, executor)
         .with_events(bus)
@@ -225,7 +243,14 @@ async fn main() -> Result<()> {
 
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
-    let worker = run_agent(agent, store.clone(), session.id.clone(), input_rx, event_tx);
+    let worker = run_agent(
+        agent,
+        store.clone(),
+        session.id.clone(),
+        input_rx,
+        event_tx,
+        compaction,
+    );
     tokio::spawn(worker);
 
     lupo_tui::run(
@@ -319,7 +344,7 @@ async fn load_plugins(
         command_roots.push(root.join(".lupo").join("commands"));
         skill_roots.push(root.join(".lupo").join("skills"));
     }
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 9] = [
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 10] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
         (
             "memory",
@@ -331,6 +356,10 @@ async fn load_plugins(
         ("commands", Arc::new(CommandsPlugin::new(command_roots))),
         ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
         ("web", Arc::new(WebPlugin::new(settings.web.clone()))),
+        (
+            "compaction",
+            Arc::new(CompactionPlugin::new(settings.compaction.clone())),
+        ),
         (
             "claude-compat",
             Arc::new(ClaudeCompatPlugin::new(
@@ -419,8 +448,9 @@ async fn run_agent(
     mut agent: Agent,
     store: Arc<Store>,
     session: String,
-    mut input: UnboundedReceiver<String>,
+    mut input: UnboundedReceiver<lupo_tui::Input>,
     events: UnboundedSender<AgentEvent>,
+    compaction: Option<Arc<Compaction>>,
 ) {
     let mut parent = store
         .get_session(&session)
@@ -429,7 +459,22 @@ async fn run_agent(
         .flatten()
         .and_then(|session| session.active_leaf_id);
 
-    while let Some(text) = input.recv().await {
+    while let Some(input) = input.recv().await {
+        let text = match input {
+            lupo_tui::Input::Message(text) => text,
+            lupo_tui::Input::Compact => {
+                match &compaction {
+                    Some(compaction) => {
+                        compact(compaction, &mut agent, &store, &session, &events).await
+                    }
+                    None => {
+                        let _ = events.send(AgentEvent::Error("compaction is not enabled".into()));
+                        let _ = events.send(AgentEvent::Done);
+                    }
+                }
+                continue;
+            }
+        };
         let before = agent.messages().len();
         let message = Message::User(UserMessage {
             content: vec![ContentBlock::text(text)],
@@ -456,6 +501,85 @@ async fn run_agent(
         if let Err(err) = result {
             let _ = events.send(AgentEvent::Error(err.to_string()));
             let _ = events.send(AgentEvent::Done);
+        } else if let Some(compaction) = &compaction
+            && compaction.needed(&agent)
+        {
+            // Compact between turns, so the persisted entries are complete.
+            compact(compaction, &mut agent, &store, &session, &events).await;
         }
     }
+}
+
+/// Compact the agent's history, persist the compaction, and reload the messages.
+async fn compact(
+    compaction: &Compaction,
+    agent: &mut Agent,
+    store: &Store,
+    session: &str,
+    events: &UnboundedSender<AgentEvent>,
+) {
+    match compaction.run(agent, store, session).await {
+        Ok(messages) => {
+            let _ = events.send(AgentEvent::History(messages));
+        }
+        Err(err) => {
+            let _ = events.send(AgentEvent::Error(format!("compaction failed: {err}")));
+            let _ = events.send(AgentEvent::Done);
+        }
+    }
+}
+
+/// The session's compactor, plus the provider and model to summarize with.
+struct Compaction {
+    compactor: Arc<dyn Compactor>,
+    provider: Arc<dyn Provider>,
+    model: Model,
+    threshold: u64,
+    keep_recent: usize,
+}
+
+impl Compaction {
+    /// Whether the history has grown past the threshold.
+    fn needed(&self, agent: &Agent) -> bool {
+        estimated_tokens(agent.messages()) > self.threshold
+    }
+
+    /// Summarize the older history, record it, and reload the messages.
+    async fn run(
+        &self,
+        agent: &mut Agent,
+        store: &Store,
+        session: &str,
+    ) -> Result<Vec<Message>, String> {
+        let context = CompactContext {
+            provider: self.provider.as_ref(),
+            model: self.model.clone(),
+            keep_recent: self.keep_recent,
+        };
+        let compacted = self
+            .compactor
+            .compact(agent.messages().to_vec(), context)
+            .await
+            .map_err(|err| err.to_string())?;
+        store
+            .compact(session, &compacted.summary, compacted.kept.len())
+            .await
+            .map_err(|err| err.to_string())?;
+        let messages = store
+            .context(session)
+            .await
+            .map_err(|err| err.to_string())?;
+        agent.set_messages(messages.clone());
+        Ok(messages)
+    }
+}
+
+/// A rough token estimate: a quarter of the JSON length of the history.
+fn estimated_tokens(messages: &[Message]) -> u64 {
+    messages
+        .iter()
+        .filter_map(|message| serde_json::to_string(message).ok())
+        .map(|text| text.len() as u64)
+        .sum::<u64>()
+        / 4
 }

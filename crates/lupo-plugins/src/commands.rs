@@ -65,6 +65,7 @@ mod tests {
             "commands",
             "builtin:commands",
             std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         CommandsPlugin::new(vec![user, project])
             .init(&mut api)
@@ -86,6 +87,7 @@ mod tests {
             "commands",
             "builtin:commands",
             std::sync::Arc::new(lupo_tools::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         CommandsPlugin::new(vec![PathBuf::from("/does/not/exist")])
             .init(&mut api)

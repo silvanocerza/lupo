@@ -55,10 +55,20 @@ Each is a disableable plugin. Ordered as I would build them:
 | 5.8 | **done** `builtin:mcp` | stdio + streamable HTTP; dual-era (`2026-07-28` + legacy `initialize`); tools, resource/prompt facades, subscriptions, reconnection, and OAuth — see [mcp.md](mcp.md) |
 | 5.9 | **done** `builtin:web` | `web_fetch` (HTML→text) and `web_search` (Brave or SearXNG, when configured) |
 | 5.10 | **done** `builtin:claude-compat` | **opt-in** (disabled unless named in `plugins.enabled`): a Claude **layout reader** — `CLAUDE.md`, `.claude/commands`, `.claude/skills`, `.claude/settings.json` hooks, and `.mcp.json`; `.claude/agents` recognized but deferred |
-| 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |
+| 5.11 | **done** `builtin:compaction` | the agent compacts past a token threshold, and `/compact` does it on demand; the default `Compactor` summarizes the older turns |
 
 ## Known issues
 
+- **The worker persists partial messages on error.** `run_agent` persists
+  `agent.messages()[before..]` even when the run failed, so a failed turn's
+  partial assistant output lands in the store. Persist only on success, and roll
+  the agent's history back to the pre-run snapshot.
+- **History sizing uses `chars/4`.** It should use the provider-reported
+  `prompt_tokens` from the last response (we already request and parse usage),
+  falling back to the estimate only when usage is absent.
+- **The model's context window is hardcoded** (`128_000`/`16_384` in the CLI).
+  Move it to a per-model config (`[models.<id>]`) now, and a model catalog later;
+  `[compaction].threshold_tokens` stays as an explicit override.
 - **MCP OAuth blocks startup.** Connecting to an HTTP server that needs
   authorization runs the whole browser flow *during plugin init*, so the session
   cannot start until the user finishes it. It should be deferred: start the

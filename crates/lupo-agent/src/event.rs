@@ -1,6 +1,6 @@
 //! Events emitted while the agent runs, for a UI to render.
 
-use lupo_core::{AssistantMessage, ContentBlock, Usage};
+use lupo_core::{AssistantMessage, ContentBlock, Message, Usage};
 
 /// A step observed during [`Agent::run`](crate::Agent::run).
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +32,8 @@ pub enum AgentEvent {
     Error(String),
     /// The run was cancelled.
     Aborted,
+    /// The conversation history was replaced (for example by compaction).
+    History(Vec<Message>),
     /// The run has settled and will not continue on its own.
     Done,
 }

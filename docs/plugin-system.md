@@ -198,6 +198,7 @@ timeouts, non-zero exits, and non-2xx responses **block** the operation.
 | `builtin:mcp` | MCP servers (stdio + streamable HTTP) exposed as `mcp__<server>__<tool>` tools — see [mcp.md](mcp.md) |
 | `builtin:web` | `web_fetch` and (when configured) `web_search` |
 | `builtin:claude-compat` | **disabled by default**: reads Claude's `.claude/` layout and hands each piece to the matching built-in plugin |
+| `builtin:compaction` | the default `Compactor`: summarizes the older turns once the history passes the threshold |
 | `builtin:permissions` | allow/ask/deny rules + mode over `beforeToolCall`; `ask` prompts in the TUI |
 | `builtin:hooks` | external command/HTTP hooks from settings |
 

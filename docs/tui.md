@@ -62,11 +62,10 @@ Typing `/` at the start of the input opens a **command completion** list of the
 available slash commands; **Up/Down** move the selection, **Tab** completes the
 name, and **Enter** runs it.
 
-Commands come from two places: **local** ones the UI always provides (`/quit`,
-`/compact`) run in the TUI and never call the model, and **prompt** ones
-contributed by plugins (`builtin:commands` Markdown templates,
-`/skill:<name>`) are expanded and submitted. See
-[plugin-system.md](plugin-system.md) and
+Commands come from two places: **local** ones the UI provides (`/quit`, and
+`/compact` which asks the worker to compact the history) and **prompt** ones
+contributed by plugins (`builtin:commands` Markdown templates, `/skill:<name>`)
+which are expanded and submitted. See [plugin-system.md](plugin-system.md) and
 [decisions.md](decisions.md#id-22-local-commands-run-in-the-ui-without-a-model-call).
 
 Mouse capture is enabled while running. Keys and mouse events are read on a

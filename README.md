@@ -90,6 +90,13 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # provider = "brave"             # brave | searxng
 # api_key = "${BRAVE_API_KEY}"
 # results = 5
+
+# Optional: compaction. The agent summarizes the older turns once the history
+# passes the model's context window minus its output reserve.
+# [compaction]
+# enabled = true
+# threshold_tokens = 100000      # optional override of the derived threshold
+# keep_recent = 6
 ```
 
 `model` is `provider/model`; the provider name is the part before the first

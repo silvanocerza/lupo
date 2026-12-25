@@ -212,6 +212,7 @@ mod tests {
             "skills",
             "builtin:skills",
             Arc::new(lupo_tools::ToolRegistry::new()),
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         );
         SkillsPlugin::new(vec![root.to_path_buf()])
             .init(&mut api)

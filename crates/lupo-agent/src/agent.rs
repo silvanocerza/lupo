@@ -153,6 +153,11 @@ impl Agent {
         &self.messages
     }
 
+    /// Replace the conversation history (for example after compaction).
+    pub fn set_messages(&mut self, messages: Vec<Message>) {
+        self.messages = messages;
+    }
+
     /// A token that cancels the active run when cancelled.
     pub fn cancel_token(&self) -> CancellationToken {
         self.cancel.clone()

@@ -1,9 +1,9 @@
 //! The plugin registry: holds initialized plugins and their contributions.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use lupo_ai::Provider;
+use lupo_ai::{Compactor, Provider};
 use lupo_tools::ToolRegistry;
 
 use crate::bus::{EventBus, EventHandler};
@@ -37,6 +37,8 @@ pub struct PluginRegistry {
     disabled: BTreeSet<String>,
     /// The session's live tool registry; every plugin registers into it.
     tools: Arc<ToolRegistry>,
+    /// Compactors contributed by plugins, if any.
+    compactors: Arc<Mutex<Vec<Arc<dyn Compactor>>>>,
 }
 
 impl Default for PluginRegistry {
@@ -45,6 +47,7 @@ impl Default for PluginRegistry {
             entries: Vec::new(),
             disabled: BTreeSet::new(),
             tools: Arc::new(ToolRegistry::new()),
+            compactors: Arc::new(Mutex::new(Vec::new())),
         }
     }
 }
@@ -81,7 +84,12 @@ impl PluginRegistry {
             return Err(PluginError::Duplicate(qualified));
         }
 
-        let mut api = PluginApi::new(&name, qualified.clone(), self.tools.clone());
+        let mut api = PluginApi::new(
+            &name,
+            qualified.clone(),
+            self.tools.clone(),
+            self.compactors.clone(),
+        );
         plugin
             .init(&mut api)
             .await
@@ -140,6 +148,11 @@ impl PluginRegistry {
     /// The session's live tool registry.
     pub fn tools(&self) -> Arc<ToolRegistry> {
         self.tools.clone()
+    }
+
+    /// The contributed context compactor, if any.
+    pub fn compactor(&self) -> Option<Arc<dyn Compactor>> {
+        self.compactors.lock().ok()?.first().cloned()
     }
 
     /// Slash commands from enabled plugins, in load order.

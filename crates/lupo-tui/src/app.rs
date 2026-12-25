@@ -21,7 +21,7 @@ use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
 use crate::entry::Entry;
-use crate::{CommandInfo, CommandKind, LocalAction};
+use crate::{CommandInfo, CommandKind, Input as UiInput, LocalAction};
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
@@ -200,7 +200,7 @@ impl App {
     }
 
     /// Handle a terminal event. Returns submitted text on Enter.
-    pub fn handle_event(&mut self, event: Event) -> Option<String> {
+    pub fn handle_event(&mut self, event: Event) -> Option<UiInput> {
         // A pending permission request swallows the next key(s).
         if self.pending.is_some() {
             if let Event::Key(key) = event
@@ -251,7 +251,7 @@ impl App {
     }
 
     /// Handle a key input. Returns the submitted text, if the user pressed Enter.
-    pub fn handle_input(&mut self, input: Input) -> Option<String> {
+    pub fn handle_input(&mut self, input: Input) -> Option<UiInput> {
         match input {
             Input { key: Key::Esc, .. } => {
                 self.exit = true;
@@ -328,7 +328,7 @@ impl App {
         }
     }
 
-    fn submit(&mut self) -> Option<String> {
+    fn submit(&mut self) -> Option<UiInput> {
         if self.input.is_empty() {
             return None;
         }
@@ -354,13 +354,13 @@ impl App {
                 CommandKind::Prompt { body } => {
                     let expanded = lupo_core::substitute(body, arguments, &command.arguments);
                     self.push_user(&text);
-                    return Some(expanded);
+                    return Some(UiInput::Message(expanded));
                 }
             }
         }
 
         self.push_user(&text);
-        Some(text)
+        Some(UiInput::Message(text))
     }
 
     /// Record a submitted user message and mark the UI busy.
@@ -373,12 +373,10 @@ impl App {
     }
 
     /// Run a UI-handled command. Returns `None`: nothing is sent to the model.
-    fn run_local(&mut self, action: LocalAction) -> Option<String> {
+    fn run_local(&mut self, action: LocalAction) -> Option<UiInput> {
         match action {
             LocalAction::Quit => self.exit = true,
-            LocalAction::Compact => self
-                .transcript
-                .push(Entry::Notice("compaction is not available yet".into())),
+            LocalAction::Compact => return Some(UiInput::Compact),
         }
         self.stick_to_bottom = true;
         self.layout_dirty = true;
@@ -545,6 +543,12 @@ impl App {
                 self.layout_dirty = true;
             }
             AgentEvent::Done => self.busy = false,
+            AgentEvent::History(messages) => {
+                self.load_history(&messages);
+                self.transcript
+                    .push(Entry::Notice("history compacted".into()));
+                self.layout_dirty = true;
+            }
         }
         // Keep the newest content in view.
         self.stick_to_bottom = true;
@@ -930,7 +934,7 @@ mod tests {
         let mut app = App::new();
         type_text(&mut app, "hello");
         let submitted = app.handle_input(key(Key::Enter));
-        assert_eq!(submitted.as_deref(), Some("hello"));
+        assert_eq!(submitted.as_ref().and_then(UiInput::as_str), Some("hello"));
         assert_eq!(app.transcript(), &[Entry::User("hello".into())]);
         assert!(app.busy());
     }
@@ -1084,7 +1088,9 @@ mod tests {
         let mut app = App::new().with_commands(vec![command("review", "Review $ARGUMENTS now")]);
         type_text(&mut app, "/review auth code");
         assert_eq!(
-            app.handle_input(key(Key::Enter)).as_deref(),
+            app.handle_input(key(Key::Enter))
+                .as_ref()
+                .and_then(UiInput::as_str),
             Some("Review auth code now")
         );
         assert!(
@@ -1097,7 +1103,9 @@ mod tests {
         let mut app = App::new().with_commands(vec![command("test", "Run the tests.")]);
         type_text(&mut app, "/test --all");
         assert_eq!(
-            app.handle_input(key(Key::Enter)).as_deref(),
+            app.handle_input(key(Key::Enter))
+                .as_ref()
+                .and_then(UiInput::as_str),
             Some("Run the tests.\n\nARGUMENTS: --all")
         );
     }
@@ -1107,7 +1115,9 @@ mod tests {
         let mut app = App::new().with_commands(vec![command("review", "Review")]);
         type_text(&mut app, "/nope hello");
         assert_eq!(
-            app.handle_input(key(Key::Enter)).as_deref(),
+            app.handle_input(key(Key::Enter))
+                .as_ref()
+                .and_then(UiInput::as_str),
             Some("/nope hello")
         );
     }
@@ -1121,7 +1131,9 @@ mod tests {
         assert_eq!(app.completions(), Vec::<usize>::new());
         type_text(&mut app, "auth");
         assert_eq!(
-            app.handle_input(key(Key::Enter)).as_deref(),
+            app.handle_input(key(Key::Enter))
+                .as_ref()
+                .and_then(UiInput::as_str),
             Some("Review\n\nARGUMENTS: auth")
         );
     }
@@ -1135,14 +1147,9 @@ mod tests {
     }
 
     #[test]
-    fn compact_is_handled_locally() {
+    fn compact_requests_compaction() {
         let mut app = App::new();
         type_text(&mut app, "/compact");
-        assert_eq!(app.handle_input(key(Key::Enter)), None);
-        assert!(
-            app.transcript().iter().any(
-                |entry| matches!(entry, Entry::Notice(text) if text.contains("not available"))
-            )
-        );
+        assert_eq!(app.handle_input(key(Key::Enter)), Some(UiInput::Compact));
     }
 }

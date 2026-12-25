@@ -97,9 +97,12 @@ When resuming, the TUI is seeded with `Store::context(session)` (see
 [tui.md](tui.md#resuming)) and the agent continues from that history. Each turn's
 new messages are persisted after the run.
 
+Compaction is persisted, not just in memory: the worker calls `Store::compact`
+(see `add_compaction`), which appends a `compaction` entry whose `summaries` row
+records the summary and the first kept entry. `context()` already applies it, and
+the original entries are left in place.
+
 ## Not yet implemented
 
-- Automatic compaction (core triggers + a plugin `Compactor`, see
-  [decisions.md](decisions.md#id-1-compaction-core-decides-when-a-plugin-decides-how)).
 - Branch navigation (`/tree`, fork/clone) and `bash_execution` entries.
 - Token/cost totals surfaced in the UI.

@@ -13,6 +13,25 @@ mod wrap;
 pub use app::App;
 pub use entry::Entry;
 
+/// What the UI sends to the worker.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Input {
+    /// A submitted message.
+    Message(String),
+    /// Compact the history now (`/compact`).
+    Compact,
+}
+
+impl Input {
+    /// The submitted text, for a message.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Message(text) => Some(text),
+            Self::Compact => None,
+        }
+    }
+}
+
 /// A slash command available in the input.
 #[derive(Debug, Clone)]
 pub struct CommandInfo {
@@ -66,7 +85,7 @@ use tokio::sync::oneshot;
 /// example when a session is resumed); `commands` are the available slash
 /// commands.
 pub async fn run(
-    input: UnboundedSender<String>,
+    input: UnboundedSender<Input>,
     mut events: UnboundedReceiver<AgentEvent>,
     mut approvals: UnboundedReceiver<(ApprovalRequest, oneshot::Sender<Approval>)>,
     model: Option<String>,
@@ -100,8 +119,8 @@ pub async fn run(
 
         tokio::select! {
             Some(event) = event_rx.recv() => {
-                if let Some(text) = app.handle_event(event) {
-                    let _ = input.send(text);
+                if let Some(action) = app.handle_event(event) {
+                    let _ = input.send(action);
                 }
             }
             Some(event) = events.recv() => app.apply(event),

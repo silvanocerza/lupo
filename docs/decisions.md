@@ -217,8 +217,8 @@ A command is either a **prompt** (expanded into a message and sent) or
 always provides them and returns nothing to the worker. Plugin commands are
 prompt templates, appended after the local ones, so a plugin cannot take over a
 reserved name. **Rationale:** some commands must not spend a turn, and the UI
-already owns the transcript. **Status:** implemented; `compact` currently
-reports that compaction is not available yet.
+already owns the transcript. **Status:** implemented; `/compact` asks the worker
+to compact the history (see [ID-29](#id-29-compaction--the-core-decides-when-the-plugin-decides-how)).
 
 ### ID-23: Argument substitution follows Claude Code
 Commands and skills share one substitution engine
@@ -330,3 +330,24 @@ emulated. `.claude/agents` is loaded but does nothing until subagents land.
 It is **disabled by default** (opt in with `plugins.enabled = [
 "builtin:claude-compat"]`), because reading another tool's configuration layout
 should never happen unless asked. **Status:** implemented.
+
+### ID-29: Compaction — the core decides when, the plugin decides how
+The **worker** owns the trigger: between turns, when the estimated history size
+passes the threshold, it hands the history to a `Compactor` (defined in
+`lupo-ai`, because summarizing needs a provider). The threshold defaults to the
+model's `context_window` minus its output reserve (`max_tokens`), so a small
+window compacts sooner; `[compaction].threshold_tokens` overrides it.
+`builtin:compaction`
+is the default `Compactor`: it asks the session's own model to summarize the
+older turns, returning the summary and the `keep_recent` messages to keep.
+Plugins contribute a compactor with `PluginApi::register_compactor`. `/compact`
+compacts on demand:
+the UI sends an `Input::Compact`, the worker summarizes the history, **persists a
+compaction entry** (`Store::compact` → the `summaries` table, which `context()`
+already honours), and reloads the messages from the store; the agent's history is
+replaced (`Agent::set_messages`). The original entries are **not deleted**, so the
+pre-compaction history is retained. The worker also compacts between turns once
+the estimated history passes the threshold. **Rationale:** the core alone can see
+the budget; a plugin alone knows the summarization strategy, and the store is the
+source of truth. **Status:** implemented; a provider context-length error is not
+yet a second trigger, and nothing yet prunes old entries.

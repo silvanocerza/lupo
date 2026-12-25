@@ -38,6 +38,41 @@ pub struct Settings {
     pub mcp: Mcp,
     /// Web fetch/search configuration for `builtin:web`.
     pub web: Web,
+    /// Context compaction for `builtin:compaction`.
+    pub compaction: Compaction,
+}
+
+/// Context compaction settings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Compaction {
+    /// Set `false` to disable `builtin:compaction` (default true).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub enabled: Option<bool>,
+    /// Token threshold override; by default the worker uses the model's context
+    /// window minus its output reserve.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold_tokens: Option<u64>,
+    /// Recent messages to keep (default 6).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub keep_recent: Option<usize>,
+}
+
+impl Compaction {
+    /// Whether the default compactor is contributed (default true).
+    pub fn enabled(&self) -> bool {
+        self.enabled.unwrap_or(true)
+    }
+
+    /// The configured threshold, overriding the model-derived default.
+    pub fn threshold_override(&self) -> Option<u64> {
+        self.threshold_tokens
+    }
+
+    /// How many recent messages to keep.
+    pub fn keep_recent(&self) -> usize {
+        self.keep_recent.unwrap_or(6)
+    }
 }
 
 /// Web access for `builtin:web`.
