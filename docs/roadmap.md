@@ -62,6 +62,13 @@ Each is a disableable plugin. Ordered as I would build them:
 - **No model catalog.** A model's context window comes from `[models.<id>]`,
   falling back to `128_000`/`16_384`; a catalog (models.dev-style) would fill it
   in.
+- **Compaction has no reactive trigger.** It runs only on the token threshold.
+  A provider *context-length* error — e.g. one oversized tool result the
+  threshold cannot see coming — fails the turn instead of compacting and
+  retrying. The backstop is **deferred**: it needs (a) a typed provider error,
+  since the codes/messages are provider-specific and can arrive mid-stream after
+  a `200`, and (b) the worker to roll the failed turn back, compact, and retry
+  once (never looping). A single oversized message may not even be compactable.
 - **MCP OAuth blocks startup.** Connecting to an HTTP server that needs
   authorization runs the whole browser flow *during plugin init*, so the session
   cannot start until the user finishes it. It should be deferred: start the

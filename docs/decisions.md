@@ -351,5 +351,6 @@ replaced (`Agent::set_messages`). The original entries are **not deleted**, so t
 pre-compaction history is retained. The worker also compacts between turns once
 the estimated history passes the threshold. **Rationale:** the core alone can see
 the budget; a plugin alone knows the summarization strategy, and the store is the
-source of truth. **Status:** implemented; a provider context-length error is not
-yet a second trigger, and nothing yet prunes old entries.
+source of truth. **Status:** implemented; a provider context-length error is **not** yet a second
+trigger (deferred — see [roadmap](roadmap.md#known-issues)), and nothing yet
+prunes old entries.
