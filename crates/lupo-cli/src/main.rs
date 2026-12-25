@@ -463,6 +463,12 @@ async fn run_agent(
     while let Some(input) = input.recv().await {
         let text = match input {
             lupo_tui::Input::Message(text) => text,
+            lupo_tui::Input::Interrupt => {
+                // Abort the run in flight. `run` is awaiting below, so the token
+                // reaches it; a fresh token is installed for the next turn.
+                agent.cancel_token().cancel();
+                continue;
+            }
             lupo_tui::Input::Compact => {
                 match &compaction {
                     Some(compaction) => {
@@ -482,6 +488,9 @@ async fn run_agent(
         };
         let before = agent.messages().len();
         let snapshot = agent.messages().to_vec();
+        // Each turn gets a fresh cancellation token, so an interrupt stops the
+        // turn in flight and leaves later turns unaffected.
+        agent.set_cancel_token(tokio_util::sync::CancellationToken::new());
         let message = Message::User(UserMessage {
             content: vec![ContentBlock::text(text)],
             timestamp: now_millis(),

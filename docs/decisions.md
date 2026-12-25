@@ -331,8 +331,7 @@ It is **disabled by default** (opt in with `plugins.enabled = [
 "builtin:claude-compat"]`), because reading another tool's configuration layout
 should never happen unless asked. **Status:** implemented.
 
-### ID-29: Compaction — the core decides when, the plugin decides how
-The **worker** owns the trigger: between turns, when the estimated history size
+: between turns, when the estimated history size
 passes the threshold, it hands the history to a `Compactor` (defined in
 `lupo-ai`, because summarizing needs a provider). The threshold defaults to the
 model's `context_window` minus its output reserve (`max_tokens`); both come from
@@ -354,3 +353,24 @@ the budget; a plugin alone knows the summarization strategy, and the store is th
 source of truth. **Status:** implemented; a provider context-length error is **not** yet a second
 trigger (deferred — see [roadmap](roadmap.md#known-issues)), and nothing yet
 prunes old entries.
+
+### ID-30: Interrupting a turn is separate from quitting
+Esc while the agent is running **interrupts** the turn; it does not quit. Quitting
+mid-turn discards the turn: the worker persists a turn only after `run` returns, so
+a process exit in the middle of a tool-using exchange loses the whole exchange —
+the user's message included — and a restart shows nothing new. Interrupt is a
+third UI input alongside `Message` and `Compact`: the UI sends `Input::Interrupt`
+(Esc while busy, or `/stop`), the worker cancels the agent's token, and the agent
+stops at the next step and emits `Aborted`. The UI keeps an `interrupting` flag so
+a held key sends one interrupt rather than a stream of them, and clears it when the
+turn ends; Esc quits again once the agent is idle.
+
+The worker arms **each turn with a fresh `CancellationToken`**
+(`Agent::set_cancel_token`). A token is one-shot, so reusing it would leave every
+later turn pre-cancelled; a new token per turn confines an interrupt to the turn in
+flight. **Rationale:** the capability already existed in the agent (`steer`,
+`follow_up`, `cancel_token` are implemented and tested) but was unreachable from the
+UI, so the only way to stop a runaway turn was to kill the process — which also
+threw the turn away. **Status:** implemented. The interrupted turn is **still
+discarded**; persisting turns incrementally is a separate change (see
+[roadmap](roadmap.md#known-issues)).

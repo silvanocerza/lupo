@@ -52,7 +52,7 @@ layout width stays stable — which is what makes the cache effective.
 | Mouse wheel | scroll |
 | Click a tool line | toggle that tool block |
 | Ctrl+O | expand all tool output (or collapse all) |
-| Esc | quit |
+| Esc | interrupt the running turn; quit when idle |
 
 While a **permission prompt** is showing (a tool call needs approval), the next
 key answers it: **y / Enter** allow, **n / Esc** deny. The prompt shows the tool,
@@ -62,11 +62,23 @@ Typing `/` at the start of the input opens a **command completion** list of the
 available slash commands; **Up/Down** move the selection, **Tab** completes the
 name, and **Enter** runs it.
 
-Commands come from two places: **local** ones the UI provides (`/quit`, and
-`/compact` which asks the worker to compact the history) and **prompt** ones
+Commands come from two places: **local** ones the UI provides (`/quit`, `/stop`,
+and `/compact` which asks the worker to compact the history) and **prompt** ones
 contributed by plugins (`builtin:commands` Markdown templates, `/skill:<name>`)
 which are expanded and submitted. See [plugin-system.md](plugin-system.md) and
 [decisions.md](decisions.md#id-22-local-commands-run-in-the-ui-without-a-model-call).
+
+## Interrupting a turn
+
+**Esc** (or `/stop`) while the agent is running aborts the turn in flight instead
+of quitting: the UI sends `Input::Interrupt`, the worker cancels the agent's
+token, and the agent stops at the next step (mid-stream or mid-tool) and emits
+`AgentEvent::Aborted`. Each turn is armed with a **fresh** token, so an interrupt
+never affects the following turn. When the agent is idle, Esc quits as before.
+
+The interrupted turn is **not** persisted — the worker only stores a turn once it
+completes, so an interrupt discards it. Persisting turns incrementally is tracked
+in [decisions.md](decisions.md#id-30-interrupting-a-turn-is-separate-from-quitting).
 
 Mouse capture is enabled while running. Keys and mouse events are read on a
 background thread and forwarded to the async loop.

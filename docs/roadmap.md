@@ -59,6 +59,17 @@ Each is a disableable plugin. Ordered as I would build them:
 
 ## Known issues
 
+- **A turn is persisted only once it completes.** The worker stores a turn's
+  messages after `agent.run` returns, so an interrupted or crashed turn is lost
+  (the user's message included). Esc now interrupts rather than quits (see
+  [decisions.md](decisions.md#id-30-interrupting-a-turn-is-separate-from-quitting)),
+  which makes this a visible "the interrupted turn is gone" rather than silent
+  data loss, but the turn is still not durable. The fix is to append each message
+  as it is produced.
+- **`--continue` can pick a nearly empty session.** It selects the session with
+  the newest `updated_at` for the working directory, and any write bumps that
+  timestamp — including a plain start that created an empty session and was then
+  quit. The TUI does not show the session id, so a wrong pick is invisible.
 - **No model catalog.** A model's context window comes from `[models.<id>]`,
   falling back to `128_000`/`16_384`; a catalog (models.dev-style) would fill it
   in.

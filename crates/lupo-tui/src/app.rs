@@ -56,6 +56,8 @@ pub struct App {
     history_index: Option<usize>,
     /// A permission request awaiting the user's answer.
     pending: Option<Pending>,
+    /// Whether an interrupt is in flight, so Escape is not sent repeatedly.
+    interrupting: bool,
     /// Slash commands available in this session.
     commands: Vec<CommandInfo>,
     /// The highlighted completion, if the user moved the selection.
@@ -98,6 +100,7 @@ impl App {
             history: Vec::new(),
             history_index: None,
             pending: None,
+            interrupting: false,
             commands: local_commands(),
             completion_index: None,
         }
@@ -253,7 +256,16 @@ impl App {
     /// Handle a key input. Returns the submitted text, if the user pressed Enter.
     pub fn handle_input(&mut self, input: Input) -> Option<UiInput> {
         match input {
+            // While the agent is running, Escape interrupts the turn instead of
+            // quitting; quitting mid-turn would discard it.
             Input { key: Key::Esc, .. } => {
+                if self.busy && !self.interrupting {
+                    self.interrupting = true;
+                    return Some(UiInput::Interrupt);
+                }
+                if self.busy {
+                    return None;
+                }
                 self.exit = true;
                 None
             }
@@ -377,6 +389,12 @@ impl App {
         match action {
             LocalAction::Quit => self.exit = true,
             LocalAction::Compact => return Some(UiInput::Compact),
+            LocalAction::Interrupt => {
+                if self.busy && !self.interrupting {
+                    self.interrupting = true;
+                    return Some(UiInput::Interrupt);
+                }
+            }
         }
         self.stick_to_bottom = true;
         self.layout_dirty = true;
@@ -535,14 +553,19 @@ impl App {
                 self.transcript
                     .push(Entry::Notice(format!("error: {message}")));
                 self.busy = false;
+                self.interrupting = false;
                 self.layout_dirty = true;
             }
             AgentEvent::Aborted => {
                 self.transcript.push(Entry::Notice("aborted".into()));
                 self.busy = false;
+                self.interrupting = false;
                 self.layout_dirty = true;
             }
-            AgentEvent::Done => self.busy = false,
+            AgentEvent::Done => {
+                self.busy = false;
+                self.interrupting = false;
+            }
             AgentEvent::History(messages) => {
                 self.load_history(&messages);
                 self.transcript
@@ -763,6 +786,11 @@ fn local_commands() -> Vec<CommandInfo> {
     vec![
         local("quit", "Exit Lupo", LocalAction::Quit),
         local("compact", "Compact the conversation", LocalAction::Compact),
+        local(
+            "stop",
+            "Stop the turn that is running",
+            LocalAction::Interrupt,
+        ),
     ]
 }
 
@@ -944,6 +972,52 @@ mod tests {
         let mut app = App::new();
         app.handle_input(key(Key::Esc));
         assert!(app.is_exit());
+    }
+
+    #[test]
+    fn esc_interrupts_instead_of_quitting_while_busy() {
+        let mut app = App::new();
+        type_text(&mut app, "hello");
+        app.handle_input(key(Key::Enter));
+        assert!(app.busy());
+
+        assert_eq!(app.handle_input(key(Key::Esc)), Some(UiInput::Interrupt));
+        assert!(!app.is_exit());
+    }
+
+    #[test]
+    fn esc_only_interrupts_once_per_turn() {
+        let mut app = App::new();
+        type_text(&mut app, "hello");
+        app.handle_input(key(Key::Enter));
+
+        assert_eq!(app.handle_input(key(Key::Esc)), Some(UiInput::Interrupt));
+        assert_eq!(app.handle_input(key(Key::Esc)), None);
+        assert!(!app.is_exit());
+    }
+
+    #[test]
+    fn esc_quits_again_once_the_turn_ends() {
+        let mut app = App::new();
+        type_text(&mut app, "hello");
+        app.handle_input(key(Key::Enter));
+        app.handle_input(key(Key::Esc));
+        app.apply(AgentEvent::Done);
+
+        assert!(!app.busy());
+        app.handle_input(key(Key::Esc));
+        assert!(app.is_exit());
+    }
+
+    #[test]
+    fn stop_command_interrupts_a_running_turn() {
+        let mut app = App::new();
+        type_text(&mut app, "hello");
+        app.handle_input(key(Key::Enter));
+
+        type_text(&mut app, "/stop");
+        assert_eq!(app.handle_input(key(Key::Enter)), Some(UiInput::Interrupt));
+        assert!(!app.is_exit());
     }
 
     #[test]

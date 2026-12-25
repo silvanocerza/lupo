@@ -163,6 +163,11 @@ impl Agent {
         self.cancel.clone()
     }
 
+    /// Replace the cancellation token, arming the next run with a fresh one.
+    pub fn set_cancel_token(&mut self, cancel: CancellationToken) {
+        self.cancel = cancel;
+    }
+
     /// Queue a message for delivery after the current assistant turn.
     pub fn steer(&mut self, message: Message) {
         self.steering.push_back(message);
@@ -606,9 +611,36 @@ mod tests {
         assert_eq!(agent.messages().len(), 1);
     }
 
+    #[tokio::test]
+    async fn a_fresh_token_rearms_the_agent_after_a_cancel() {
+        let mut agent = agent(vec![
+            vec![ProviderEvent::Done(lupo_core::StopReason::Stop)],
+            vec![ProviderEvent::Done(lupo_core::StopReason::Stop)],
+        ]);
+        agent.cancel_token().cancel();
+
+        let mut aborted = Vec::new();
+        agent
+            .run(user("first"), &mut |event| aborted.push(event))
+            .await
+            .unwrap();
+        assert!(aborted.contains(&AgentEvent::Aborted));
+
+        // Arming a fresh token lets the next turn run to completion.
+        agent.set_cancel_token(CancellationToken::new());
+        let mut second = Vec::new();
+        agent
+            .run(user("second"), &mut |event| second.push(event))
+            .await
+            .unwrap();
+
+        assert!(!second.contains(&AgentEvent::Aborted));
+        assert_eq!(second.last(), Some(&AgentEvent::Done));
+        assert_eq!(agent.messages().len(), 3);
+    }
+
     /// Waits until cancelled, then reports it.
     struct SlowExecutor;
-
     #[async_trait::async_trait]
     impl ToolExecutor for SlowExecutor {
         async fn execute(

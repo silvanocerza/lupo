@@ -20,6 +20,8 @@ pub enum Input {
     Message(String),
     /// Compact the history now (`/compact`).
     Compact,
+    /// Abort the turn that is currently running.
+    Interrupt,
 }
 
 impl Input {
@@ -27,7 +29,7 @@ impl Input {
     pub fn as_str(&self) -> Option<&str> {
         match self {
             Self::Message(text) => Some(text),
-            Self::Compact => None,
+            Self::Compact | Self::Interrupt => None,
         }
     }
 }
@@ -66,6 +68,8 @@ pub enum LocalAction {
     Quit,
     /// Compact the conversation.
     Compact,
+    /// Abort the turn that is currently running.
+    Interrupt,
 }
 
 use std::time::Duration;
