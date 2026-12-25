@@ -8,6 +8,7 @@
 
 mod agent;
 pub mod bus;
+mod claude_compat;
 mod command;
 mod commands;
 mod discovery;
@@ -31,6 +32,7 @@ mod web;
 
 pub use agent::{Agent, AgentError, load_agent_file, load_agents};
 pub use bus::{Decision, EventBus, EventHandler};
+pub use claude_compat::ClaudeCompatPlugin;
 pub use command::{Command, CommandError, load_command_file, load_commands};
 pub use commands::CommandsPlugin;
 pub use discovery::{DiscoveredPlugin, Discovery, PluginSource};

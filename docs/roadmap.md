@@ -36,6 +36,11 @@ restore. See [sessions.md](sessions.md).
 
 ## Phase 5 — Claude-shaped defaults (as plugins) — In progress
 
+**This phase is the Claude Code familiarity goal.** Lupo should feel like Claude
+Code (and Pi) to someone who uses both; each default below ships as a plugin so
+it can be turned off. The layout reader in 5.10 is a separate, optional nicety —
+not the definition of compatibility.
+
 Each is a disableable plugin. Ordered as I would build them:
 
 | Step | Plugin | Notes |
@@ -49,7 +54,7 @@ Each is a disableable plugin. Ordered as I would build them:
 | 5.7 | `builtin:plan` | plan mode + `ExitPlanMode`; **deferred** until the TUI-extensibility work (plan mode needs an approval/plan surface) |
 | 5.8 | **done** `builtin:mcp` | stdio + streamable HTTP; dual-era (`2026-07-28` + legacy `initialize`); tools, resource/prompt facades, subscriptions, reconnection, and OAuth — see [mcp.md](mcp.md) |
 | 5.9 | **done** `builtin:web` | `web_fetch` (HTML→text) and `web_search` (Brave or SearXNG, when configured) |
-| 5.10 | `builtin:claude-compat` | load Claude `.claude/settings.json` hooks, skills, commands, agents, `.mcp.json`, `CLAUDE.md` |
+| 5.10 | **done** `builtin:claude-compat` | **opt-in** (disabled unless named in `plugins.enabled`): a Claude **layout reader** — `CLAUDE.md`, `.claude/commands`, `.claude/skills`, `.claude/settings.json` hooks, and `.mcp.json`; `.claude/agents` recognized but deferred |
 | 5.11 | `builtin:compaction` | a plugin `Compactor`; core gains threshold/overflow triggers |
 
 ## Known issues

@@ -314,3 +314,19 @@ built-in provider, so it is only registered when `[web.search]` names one
 Both are treated as read-only by `builtin:permissions`. **Rationale:** searching
 needs a keyed third-party API, but fetching does not, so fetch works out of the
 box. **Status:** implemented.
+
+### ID-28: claude-compat is a Claude layout reader, disabled by default
+`builtin:claude-compat` reads Claude Code's layout and hands each piece to the
+plugin that already owns that subsystem rather than reimplementing it: commands
+from `.claude/commands` (recursively, `sub:name`), skills from `.claude/skills`
+via `builtin:skills`, MCP servers from `.mcp.json` via `builtin:mcp`, and hooks
+from `.claude/settings.json` via `builtin:hooks`. `CLAUDE.md` (the user's, then
+each ancestor's `CLAUDE.md`, `CLAUDE.local.md`, and `.claude/CLAUDE.md`) is
+appended to the system prompt, which is why `builtin:memory` deliberately
+ignores it. Hook translation maps `PreToolUse`/`PostToolUse`/`UserPromptSubmit`
+and runs the command through a shell; Claude's exit-code protocol is not
+emulated. `.claude/agents` is loaded but does nothing until subagents land.
+**Rationale:** one implementation per subsystem — compat is a reader, not a fork.
+It is **disabled by default** (opt in with `plugins.enabled = [
+"builtin:claude-compat"]`), because reading another tool's configuration layout
+should never happen unless asked. **Status:** implemented.

@@ -8,8 +8,8 @@ use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
 use lupo_plugins::{
-    CommandsPlugin, Discovery, HooksPlugin, McpPlugin, MemoryPlugin, PermissionsPlugin,
-    PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore, WebPlugin,
+    ClaudeCompatPlugin, CommandsPlugin, Discovery, HooksPlugin, McpPlugin, MemoryPlugin,
+    PermissionsPlugin, PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore, WebPlugin,
 };
 use lupo_store::Store;
 use tokio::sync::mpsc::{self, UnboundedReceiver, UnboundedSender};
@@ -319,7 +319,7 @@ async fn load_plugins(
         command_roots.push(root.join(".lupo").join("commands"));
         skill_roots.push(root.join(".lupo").join("skills"));
     }
-    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 8] = [
+    let builtins: [(&str, Arc<dyn lupo_plugins::Plugin>); 9] = [
         ("tools", Arc::new(builtins::ToolsPlugin)),
         (
             "memory",
@@ -331,6 +331,14 @@ async fn load_plugins(
         ("commands", Arc::new(CommandsPlugin::new(command_roots))),
         ("skills", Arc::new(SkillsPlugin::new(skill_roots))),
         ("web", Arc::new(WebPlugin::new(settings.web.clone()))),
+        (
+            "claude-compat",
+            Arc::new(ClaudeCompatPlugin::new(
+                cwd.clone(),
+                paths.claude_dir(),
+                paths.config_dir.clone(),
+            )),
+        ),
         (
             "mcp",
             Arc::new(McpPlugin::new(
@@ -388,6 +396,18 @@ async fn load_plugins(
     }
     for name in &settings.plugins.disabled {
         plugins.disable(name);
+    }
+
+    // `builtin:claude-compat` is opt-in: reading someone else's config layout
+    // should never happen unless asked. It is enabled only by naming it in
+    // `plugins.enabled`.
+    if !settings
+        .plugins
+        .enabled
+        .iter()
+        .any(|name| name == "builtin:claude-compat")
+    {
+        plugins.disable("builtin:claude-compat");
     }
 
     plugins

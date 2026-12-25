@@ -103,7 +103,9 @@ advertises `SKILL.md` skills (from `<config>/skills` and `<project>/.lupo/skills
 to the model and exposes them as `/skill:<name>`. The TUI also has local
 commands that never call the model: `/quit` and `/compact`. `builtin:mcp`
 connects to the servers under `[mcp.servers.*]` (stdio or streamable HTTP) and
-exposes each remote tool as `mcp__<server>__<tool>`.
+exposes each remote tool as `mcp__<server>__<tool>`. `builtin:claude-compat` is
+opt-in (enable it in `plugins.enabled`): it reads Claude Code's `.claude/`
+layout and hands each piece to the matching built-in plugin.
 
 ## Usage
 

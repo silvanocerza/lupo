@@ -85,6 +85,12 @@ impl Paths {
         self.state_dir.join("trust.toml")
     }
 
+    /// Claude Code's configuration directory (`~/.claude`), for
+    /// `builtin:claude-compat`.
+    pub fn claude_dir(&self) -> PathBuf {
+        home_dir().join(".claude")
+    }
+
     /// Log file for non-interactive logging.
     pub fn log_file(&self) -> PathBuf {
         self.state_dir.join("lupo.log")
