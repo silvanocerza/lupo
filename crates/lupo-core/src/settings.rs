@@ -128,6 +128,19 @@ pub struct WebSearch {
     pub results: Option<u32>,
 }
 
+impl WebSearch {
+    /// The search endpoint: `endpoint` when set, else the provider's default.
+    pub fn endpoint_for(&self) -> String {
+        self.endpoint.clone().unwrap_or_else(|| {
+            match self.provider {
+                WebProvider::Brave => "https://api.search.brave.com/res/v1/web/search",
+                WebProvider::Searxng => "http://localhost:8080/search",
+            }
+            .to_string()
+        })
+    }
+}
+
 /// A supported search provider.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -365,6 +378,36 @@ mod tests {
     fn ignores_unknown_fields() {
         let settings = Settings::from_toml_str("future_key = 1\n").unwrap();
         assert_eq!(settings, Settings::default());
+    }
+
+    #[test]
+    fn parses_a_searxng_instance_endpoint() {
+        let settings = Settings::from_toml_str(
+            "[web.search]\nprovider = \"searxng\"\nendpoint = \"https://searx.example/search\"\n",
+        )
+        .unwrap();
+        let search = settings.web.search.unwrap();
+        assert_eq!(search.endpoint_for(), "https://searx.example/search");
+    }
+
+    #[test]
+    fn search_endpoints_default_per_provider() {
+        let searxng = Settings::from_toml_str("[web.search]\nprovider = \"searxng\"\n")
+            .unwrap()
+            .web
+            .search
+            .unwrap();
+        assert_eq!(searxng.endpoint_for(), "http://localhost:8080/search");
+
+        let brave = Settings::from_toml_str("[web.search]\nprovider = \"brave\"\n")
+            .unwrap()
+            .web
+            .search
+            .unwrap();
+        assert_eq!(
+            brave.endpoint_for(),
+            "https://api.search.brave.com/res/v1/web/search"
+        );
     }
 
     #[test]

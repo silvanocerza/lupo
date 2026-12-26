@@ -132,7 +132,7 @@ impl Tool for WebSearchTool {
                 "required": ["query"],
                 "properties": {
                     "query": { "type": "string" },
-                    "count": { "type": "integer", "minimum": 1, "maximum": 20 }
+                    "count": { "type": "integer", "minimum": 1, "maximum": 20, "description": "Results to return (default 5)." }
                 },
                 "additionalProperties": false
             }),
@@ -162,14 +162,7 @@ impl Tool for WebSearchTool {
 
 impl WebSearchTool {
     async fn run(&self, query: &str, count: u64) -> Result<String, String> {
-        let endpoint = self
-            .search
-            .endpoint
-            .clone()
-            .unwrap_or_else(|| match self.search.provider {
-                WebProvider::Brave => "https://api.search.brave.com/res/v1/web/search".to_string(),
-                WebProvider::Searxng => "http://localhost:8080/search".to_string(),
-            });
+        let endpoint = self.search.endpoint_for();
 
         let mut request = client().get(&endpoint).query(&[("q", query)]);
         match self.search.provider {
@@ -182,6 +175,8 @@ impl WebSearchTool {
                 }
             }
             WebProvider::Searxng => {
+                // SearXNG has no request-level result limit (engine result caps
+                // are server configuration), so `count` is applied client-side.
                 request = request.query(&[("format", "json")]);
             }
         }
@@ -195,19 +190,19 @@ impl WebSearchTool {
             .json()
             .await
             .map_err(|err| format!("search failed: {err}"))?;
-        Ok(render_results(&value, self.search.provider))
+        Ok(render_results(&value, self.search.provider, count as usize))
     }
 }
 
-/// Render search results as a readable list.
-fn render_results(value: &Value, provider: WebProvider) -> String {
+/// Render search results as a readable list, at most `count` of them.
+fn render_results(value: &Value, provider: WebProvider, count: usize) -> String {
     let results = match provider {
         WebProvider::Brave => value.pointer("/web/results"),
         WebProvider::Searxng => value.get("results"),
     }
     .and_then(Value::as_array);
     let mut lines = Vec::new();
-    for result in results.into_iter().flatten().take(20) {
+    for result in results.into_iter().flatten().take(count) {
         let title = result.get("title").and_then(Value::as_str).unwrap_or("");
         let url = result.get("url").and_then(Value::as_str).unwrap_or("");
         let snippet = result
@@ -349,8 +344,35 @@ mod tests {
     #[test]
     fn renders_brave_results() {
         let value = json!({ "web": { "results": [ { "title": "T", "url": "https://e", "description": "D" } ] } });
-        let rendered = render_results(&value, WebProvider::Brave);
+        let rendered = render_results(&value, WebProvider::Brave, 20);
         assert!(rendered.contains("- T"));
         assert!(rendered.contains("https://e"));
+    }
+
+    #[test]
+    fn renders_searxng_results() {
+        // SearXNG sends `content`, not Brave's `description`.
+        let value = json!({ "results": [ { "title": "T", "url": "https://e", "content": "C" } ] });
+        let rendered = render_results(&value, WebProvider::Searxng, 20);
+        assert!(rendered.contains("- T"));
+        assert!(rendered.contains("C"));
+    }
+
+    #[test]
+    fn render_results_honours_the_count() {
+        let results: Vec<Value> = (0..5)
+            .map(
+                |index| json!({ "title": format!("T{index}"), "url": "https://e", "content": "C" }),
+            )
+            .collect();
+        let value = json!({ "results": results });
+
+        let rendered = render_results(&value, WebProvider::Searxng, 2);
+        assert!(rendered.contains("- T0") && rendered.contains("- T1"));
+        assert!(!rendered.contains("- T2"), "{rendered}");
+
+        // Asking for more than the server returned is not an error.
+        let rendered = render_results(&value, WebProvider::Searxng, 20);
+        assert!(rendered.contains("- T4"));
     }
 }

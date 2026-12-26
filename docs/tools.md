@@ -53,7 +53,7 @@ schemas are strict (`additionalProperties: false`).
 | `bash` | `command`, `timeout_secs?` | `bash -c` / `cmd /C`; combined output; 64 KiB truncation; cancel-aware |
 | `skill` | `name`, `arguments?` | loads a `SKILL.md` body (see `builtin:skills`); read-only |
 | `web_fetch` | `url`, `raw?` | fetches a URL; HTML becomes text; 200 KiB cap (see `builtin:web`) |
-| `web_search` | `query`, `count?` | Brave or SearXNG; registered only when `[web.search]` is set |
+| `web_search` | `query`, `count?` | Brave or SearXNG; registered only when `[web.search]` is set; `endpoint` overrides the default URL (a SearXNG instance's address); `count` is applied client-side for SearXNG, which has no request-level limit |
 
 `find` folds glob search (there is no separate `glob` tool — see
 [decisions.md](decisions.md#id-15-built-in-find-folds-glob)).

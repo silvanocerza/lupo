@@ -87,8 +87,12 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # [web]
 # enabled = true
 # [web.search]
-# provider = "brave"             # brave | searxng
-# api_key = "${BRAVE_API_KEY}"
+# provider = "searxng"           # brave | searxng
+# endpoint = "https://searx.example/search"
+#                                # SearXNG: required for anything but a local
+#                                # instance (default http://localhost:8080/search).
+#                                # Brave: defaults to the Brave Search API.
+# api_key = "${BRAVE_API_KEY}"   # brave only
 # results = 5
 
 # Optional: per-model overrides, keyed by the id after `provider/`.
