@@ -95,6 +95,11 @@ Each is a disableable plugin. Ordered as I would build them:
 
 ## Cross-cutting / parked
 
+- **Reloadable declarative resources**: re-read skills, commands, and context
+  files per turn (or on mtime change) and add a `/reload`, so a new `SKILL.md` or
+  command appears without a restart. This is the useful part of "self-modification"
+  — compiled-in plugins cannot be hot-swapped, and the tool registry is already
+  live. See [decisions.md](decisions.md#id-31-self-modification-is-the-slow-loop-declarative-resources-are-reloadable).
 - **UI extensibility**: `lupo-ui` renderer traits + `PluginApi::register_*`
   (in-process only). See [tui.md](tui.md#ui-extensibility).
 - **Layering**: consider moving the event bus out of `lupo-plugins` so

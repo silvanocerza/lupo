@@ -374,3 +374,40 @@ UI, so the only way to stop a runaway turn was to kill the process — which als
 threw the turn away. **Status:** implemented. The interrupted turn is **still
 discarded**; persisting turns incrementally is a separate change (see
 [roadmap](roadmap.md#known-issues)).
+
+### ID-31: Self-modification is the slow loop; declarative resources are reloadable
+Lupo cannot hot-reload its own code, and this is a consequence of D5 rather than a
+missing feature. Two hard limits:
+
+- **Compiled-in plugins cannot be unregistered.** `PluginApi::register_*` pushes
+  `Arc<dyn Trait>` into a `Vec`; `Arc<dyn Tool>` carries a vtable, and Rust has no
+  hot-swap or dylib-reload mechanism. Swapping a built-in's implementation under a
+  running process is not possible.
+- **Authoring is not executing.** The agent can already write Lupo's own source
+  (it has `edit`/`write`), so the missing piece is never the patch — it is making
+  the running process run it.
+
+What is **already** live without a restart: the **tool registry**, because `Agent`
+holds an `Arc<ToolRegistry>` and re-derives `definitions()` on every turn, so
+`register`/`remove`/`remove_owned`/`set_owner_enabled` take effect immediately
+(`builtin:mcp` relies on this to reconcile `tools/list_changed` mid-session); and
+the **system prompt**, because `BeforeAgentStart` is dispatched per run, so
+handlers re-read whatever they like each turn.
+
+What is **frozen at startup**: skills and commands (loaded once into an
+`Arc<Vec<_>>` in `init`), plugins, providers, compactors, and the settings/plugin
+graph built by `Discovery`.
+
+The reframe: what self-modification buys is **iteration speed**, and a restart is
+only expensive if it loses state. Lupo's sessions are durable and its transcript is
+replayable, so `cargo build && lupo --continue` already closes most of the gap. The
+target is therefore **reloadable declarative resources** — re-read skills, commands,
+and context files per turn (or on mtime change), plus a `/reload` — not
+self-modifying code. That is small, stays inside D5, and covers the parts actually
+worth changing mid-session (prompts, skills, commands) rather than Rust traits.
+Moving the tool boundary to JSON-RPC entirely would make built-ins swappable, but
+costs a process boundary on every tool call; not worth it without a concrete use
+case.
+
+**Status:** decided, not implemented — tracked in
+[roadmap](roadmap.md#cross-cutting--parked).
