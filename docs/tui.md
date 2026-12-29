@@ -18,11 +18,6 @@ events, approvals, context, history, commands)` drives it.
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Lupo  ~/work/lupo (main) 2bad794e            │  status bar, row 1: where
-│             deepseek/v4 • high               │    (left) and which model
-│ ↑7.1M ↓1.2M R3.5M CH49.3% $7.113 6.1%/1.0M   │  status bar, row 2: usage and
-│              (auto)              working… 12s│    window (left), state (right)
-├──────────────────────────────────────────────┤
 │  › user message                              │
 │                                              │  transcript (fills)
 │  assistant text (light Markdown)             │
@@ -31,6 +26,11 @@ events, approvals, context, history, commands)` drives it.
 │                                              │  right edge when overflowing
 ├──────────────────────────────────────────────┤
 │  Message / Working…                          │  input box (grows)
+├──────────────────────────────────────────────┤
+│ Lupo  ~/work/lupo (main) 2bad794e            │  status bar, row 1: where
+│             deepseek/v4 • high               │    (left) and which model
+│ ↑7.1M ↓1.2M R3.5M CH49.3% $7.113 6.1%/1.0M   │  status bar, row 2: usage and
+│              (auto)              working… 12s│    window (left), state (right)
 └──────────────────────────────────────────────┘
 ```
 

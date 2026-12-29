@@ -737,17 +737,17 @@ impl App {
             0
         };
         let [
-            status_area,
             transcript_area,
             completion_area,
             prompt_area,
             input_area,
+            status_area,
         ] = frame.area().layout(&Layout::vertical([
-            Length(2),
             Fill(1),
             Length(completion_height),
             Length(prompt_height),
             Length(input_height),
+            Length(2),
         ]));
 
         let elapsed = self.turn_started.map(|start| start.elapsed());
@@ -759,7 +759,6 @@ impl App {
             elapsed,
             status_area.width,
         );
-        frame.render_widget(Paragraph::new(Text::from(status.to_vec())), status_area);
 
         if let Some(pending) = &self.pending {
             render_prompt(frame, prompt_area, pending);
@@ -805,6 +804,9 @@ impl App {
 
         self.input.set_block(input_block(self.busy));
         self.input.render(input_area, frame.buffer_mut());
+
+        // The status bar is last on screen, so it is drawn last here.
+        frame.render_widget(Paragraph::new(Text::from(status.to_vec())), status_area);
     }
 }
 

@@ -419,6 +419,9 @@ rows**, each split into a left and a right half pushed apart by a gap that is
 dropped when the row is too narrow — the shape Pi uses, so the same facts land in
 the same places.
 
+The bar sits **below the input box**, at the very bottom, so the input stays put
+as the transcript scrolls and the eye returns to a fixed place for the figures.
+
 - **Row 1:** cwd (home abreviated to `~`), git branch, non-default permission
   mode, short session id — then `provider/model` and the thinking level.
 - **Row 2:** `↑in ↓out`, `R` (cache reads), `CH` (cache hit rate, `cache_read /
