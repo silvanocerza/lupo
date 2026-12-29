@@ -26,6 +26,9 @@ events, approvals, context, history, commands)` drives it.
 │     <tool result when expanded>              │  scrollbar drawn over the
 │                                              │  right edge when overflowing
 ├──────────────────────────────────────────────┤
+│           ↓ Jump to new messages (Click)     │  jump button (only when
+│                                              │  scrolled away from the bottom)
+├──────────────────────────────────────────────┤
 │  type a message…                             │  input box: top and bottom
 │                                              │  borders only, one row tall
 │                                              │  and growing with the text
@@ -71,6 +74,20 @@ only set when you do something that expects it: submitting a message, answering 
 permission prompt, running a local command, or the history being replaced
 wholesale by `load_history`.
 
+While the view is scrolled away, a **button** is shown on its own row directly
+above the input, centered, as Claude does. Its wording depends on whether anything
+is waiting:
+
+| State | Label |
+|---|---|
+| nothing arrived | `↓ Jump to bottom (Click)` |
+| one message arrived | `↓ Jump to new message (Click)` |
+| several arrived | `↓ Jump to new messages (Click)` |
+
+**Click** the button, or press **End**, to jump to the bottom and resume
+following. The button is shown for a plain scroll too, not only when messages
+arrive — the way back down should not require new output to appear.
+
 Two details worth knowing:
 
 - the resumed-follow check compares against the **new** bottom, so if content
@@ -87,6 +104,8 @@ Two details worth knowing:
 | Shift+Enter | newline |
 | Up / Down | recall history (when the input is empty) |
 | PageUp / PageDown | scroll the transcript |
+| End | jump to the newest output (resumes following) |
+| Click the jump button | jump to the newest output |
 | Mouse wheel | scroll |
 | Drag across the transcript | select text |
 | Ctrl+C / Ctrl+Shift+C | copy the selection to the clipboard |

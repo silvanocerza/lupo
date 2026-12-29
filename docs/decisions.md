@@ -507,3 +507,34 @@ counts as being at the bottom rather than silently disabling follow.
 **Rationale:** the alternative — following unconditionally — makes a running turn
 unreadable, since you cannot hold your place while text arrives. This matches Pi
 and Claude. **Status:** implemented.
+
+### ID-36: A jump button above the input, not an overlay hint
+ID-35 stopped streaming from stealing a scrolled view, which left a gap: scrolled
+away, there was **no way back and no signal** that anything was waiting. The first
+attempt drew an overlay hint over the transcript's last row; that was wrong on both
+counts — it covered content and it could not be clicked.
+
+The button is now a **real row directly above the input**, centered, as Claude has
+it:
+
+| State | Label |
+|---|---|
+| nothing arrived | `↓ Jump to bottom (Click)` |
+| one message | `↓ Jump to new message (Click)` |
+| several | `↓ Jump to new messages (Click)` |
+
+- It is shown whenever the view is **off the bottom**, not only when messages
+  arrive: the way back down should not depend on new output showing up.
+- **Clicking** it jumps to the bottom and resumes following; **End** does the same,
+  accepted alongside Pi/Claude's `Ctrl+End` because the plain key is the shorter
+  habit.
+- The count is of **messages**, so a streamed reply growing the entry already on
+  screen shows "new messages" rather than inventing one. The entry-count baseline
+  is recorded when the user leaves the bottom, so it holds whichever path added the
+  entries.
+
+The row is always laid out (height 0 when hidden), so the button's position is
+stable and hit-testing does not have to guess.
+
+**Rationale:** an affordance you can click, that does not cover the content it is
+about, and that tells you what is waiting. **Status:** implemented.

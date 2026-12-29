@@ -10,7 +10,7 @@ use ratatui::crossterm::event::{
     Event, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind,
 };
 use ratatui::layout::Constraint::{Fill, Length};
-use ratatui::layout::{Layout, Position, Rect};
+use ratatui::layout::{Alignment, Layout, Position, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
@@ -63,6 +63,14 @@ pub struct App {
     history_index: Option<usize>,
     /// A permission request awaiting the user's answer.
     pending: Option<Pending>,
+    /// Entries the transcript had when the view last sat at the bottom; the
+    /// difference is how many *messages* arrived while scrolled away.
+    seen_entries: usize,
+    /// The maximum scroll of the last draw, so "am I at the bottom" is known
+    /// outside the renderer.
+    max_scroll: u16,
+    /// The jump button's row from the last draw, for click hit-testing.
+    button_area: Rect,
     /// The transcript selection, if the user is dragging one.
     selection: Option<Selection>,
     /// Whether the left button is down, so a drag extends the selection.
@@ -119,6 +127,9 @@ impl App {
             history: Vec::new(),
             history_index: None,
             pending: None,
+            seen_entries: 0,
+            max_scroll: 0,
+            button_area: Rect::default(),
             selection: None,
             dragging: false,
             clipboard: None,
@@ -269,6 +280,12 @@ impl App {
                         self.scroll_down(SCROLL_PAGE);
                         None
                     }
+                    // Ctrl+End is what Pi and Claude document; plain End is the
+                    // shorter habit, so both jump to the newest output.
+                    KeyCode::End => {
+                        self.scroll_to_bottom();
+                        None
+                    }
                     _ => self.handle_input(Event::Key(key).into()),
                 }
             }
@@ -294,11 +311,21 @@ impl App {
                     }
                     MouseEventKind::Up(MouseButton::Left) => {
                         self.dragging = false;
-                        // A press with no movement is a click on a tool block.
+                        // A press with no movement is a click.
                         let click = self.selection.is_none_or(|selection| selection.is_empty());
                         if click {
                             self.selection = None;
-                            self.handle_click(mouse.column, mouse.row);
+                            // The jump button first: it sits above the
+                            // transcript, so it cannot collide with a row.
+                            if self.shows_jump_button()
+                                && self
+                                    .button_area
+                                    .contains(Position::new(mouse.column, mouse.row))
+                            {
+                                self.scroll_to_bottom();
+                            } else {
+                                self.handle_click(mouse.column, mouse.row);
+                            }
                         }
                         None
                     }
@@ -647,6 +674,32 @@ impl App {
         }
     }
 
+    /// Whether the view is showing the newest row.
+    pub fn at_bottom(&self) -> bool {
+        self.stick_to_bottom || self.scroll >= self.max_scroll
+    }
+
+    /// Messages added since the view last sat at the bottom.
+    pub fn new_messages(&self) -> usize {
+        self.transcript.len().saturating_sub(self.seen_entries)
+    }
+
+    /// Whether the jump button is shown: the view is away from the bottom.
+    ///
+    /// Unlike the old hint, this does not require something to have arrived — the
+    /// button is also the way back down from a plain scroll, which is why it reads
+    /// "Jump to bottom" when nothing is waiting.
+    pub fn shows_jump_button(&self) -> bool {
+        !self.at_bottom()
+    }
+
+    /// Scroll to the bottom and follow new output again.
+    pub fn scroll_to_bottom(&mut self) {
+        self.stick_to_bottom = true;
+        self.scroll = self.max_scroll;
+        self.seen_entries = self.transcript.len();
+    }
+
     fn append_assistant(&mut self, delta: &str) {
         match self.transcript.last_mut() {
             Some(Entry::Assistant(text)) => text.push_str(delta),
@@ -672,12 +725,21 @@ impl App {
     fn reconcile_follow(&mut self, max_scroll: u16) {
         if self.stick_to_bottom {
             self.scroll = max_scroll;
+            self.seen_entries = self.transcript.len();
         } else if self.scroll >= max_scroll {
             self.stick_to_bottom = true;
+            self.seen_entries = self.transcript.len();
         }
     }
 
     fn scroll_up(&mut self, amount: u16) {
+        // Leaving the bottom: everything currently in the transcript has been
+        // seen, so anything appended from here on is new. Recording it at the
+        // moment of scrolling away keeps this correct whichever path added the
+        // entries.
+        if self.stick_to_bottom {
+            self.seen_entries = self.transcript.len();
+        }
         self.stick_to_bottom = false;
         self.scroll = self.scroll.saturating_sub(amount);
     }
@@ -858,19 +920,26 @@ impl App {
         // The box grows with its text, so its height depends on the width it will
         // get. With no left or right border the inner width is the frame's.
         let input_height = input_height(self.input.lines(), area.width);
+        // The jump button sits directly above the input, as Claude's does. It is
+        // always laid out so its position is stable; it only draws when there is
+        // somewhere to jump to.
+        let button_height: u16 = if self.shows_jump_button() { 1 } else { 0 };
         let [
             transcript_area,
             completion_area,
             prompt_area,
+            button_area,
             input_area,
             status_area,
         ] = area.layout(&Layout::vertical([
             Fill(1),
             Length(completion_height),
             Length(prompt_height),
+            Length(button_height),
             Length(input_height),
             Length(STATUS_ROWS),
         ]));
+        self.button_area = button_area;
 
         let elapsed = self.turn_started.map(|start| start.elapsed());
         let status = crate::status::lines(
@@ -892,6 +961,7 @@ impl App {
         let max_scroll = total.saturating_sub(viewport) as u16;
         self.reconcile_follow(max_scroll);
         self.scroll = self.scroll.min(max_scroll);
+        self.max_scroll = max_scroll;
         self.transcript_area = transcript_area;
 
         // Render exactly the visible window from the cached lines, highlighting
@@ -909,6 +979,22 @@ impl App {
             _ => self.flat[start..end].to_vec(),
         };
         frame.render_widget(Paragraph::new(Text::from(visible)), transcript_area);
+
+        // The jump button, centered above the input.
+        if self.shows_jump_button() {
+            let label = jump_label(self.new_messages());
+            frame.render_widget(
+                Paragraph::new(Line::from(Span::styled(
+                    format!(" {label} "),
+                    Style::new()
+                        .fg(Color::Black)
+                        .bg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                )))
+                .alignment(Alignment::Center),
+                button_area,
+            );
+        }
 
         // Draw the scrollbar over the right edge when the transcript overflows.
         if total > viewport {
@@ -1073,6 +1159,16 @@ const BORDER_ROWS: u16 = 2;
 
 /// Most rows the input box may grow to, so it cannot crowd out the transcript.
 const MAX_INPUT_ROWS: u16 = 10;
+
+/// The "new output, jump to it" hint shown while scrolled away from the bottom.
+/// The jump button's label, as Claude words it.
+fn jump_label(new_messages: usize) -> &'static str {
+    match new_messages {
+        0 => "↓ Jump to bottom (Click)",
+        1 => "↓ Jump to new message (Click)",
+        _ => "↓ Jump to new messages (Click)",
+    }
+}
 
 fn input_block() -> Block<'static> {
     Block::new()
@@ -1356,6 +1452,17 @@ mod tests {
     }
 
     /// Lays out a transcript tall enough to scroll, and returns the app.
+    /// Lays out at `width` with a `viewport`-row window, settling the state that
+    /// `draw` would (`max_scroll`, follow, and the seen baseline).
+    fn draw_state(app: &mut App, width: u16, viewport: u16) {
+        app.ensure_layout(width);
+        let total = app.flat.len();
+        let max_scroll = total.saturating_sub(viewport as usize) as u16;
+        app.reconcile_follow(max_scroll);
+        app.scroll = app.scroll.min(max_scroll);
+        app.max_scroll = max_scroll;
+    }
+
     fn scrollable(lines: usize) -> App {
         let mut app = App::new();
         for index in 0..lines {
@@ -1364,6 +1471,113 @@ mod tests {
         }
         app.ensure_layout(40);
         app
+    }
+
+    /// Scrolled away, the button appears. With nothing waiting it offers the way
+    /// back down; once messages arrive it names them.
+    #[test]
+    fn the_jump_button_appears_when_scrolled_away() {
+        let mut app = scrollable(40);
+        // End on a user entry so a delta appends rather than growing the
+        // assistant text already there.
+        app.transcript.push(Entry::User("a question".into()));
+        draw_state(&mut app, 40, 5);
+        assert!(
+            !app.shows_jump_button(),
+            "at the bottom there is nowhere to jump"
+        );
+
+        // Scrolling away with nothing waiting: the plain way back down.
+        app.scroll_up(5);
+        assert!(
+            app.shows_jump_button(),
+            "scrolling away offers the way back"
+        );
+        assert_eq!(app.new_messages(), 0);
+        assert_eq!(jump_label(0), "↓ Jump to bottom (Click)");
+
+        // A message arrives while away: the label changes.
+        app.apply(AgentEvent::TextDelta("one".into()));
+        assert_eq!(app.new_messages(), 1);
+        assert_eq!(jump_label(1), "↓ Jump to new message (Click)");
+    }
+
+    /// Growing the entry already on screen changes the view without adding a
+    /// message, so the label stays on "new messages".
+    #[test]
+    fn growing_an_entry_does_not_invent_a_message() {
+        let mut app = scrollable(40);
+        // End on a user entry, so the first delta appends an assistant entry
+        // rather than growing the one already there.
+        app.transcript.push(Entry::User("a question".into()));
+        draw_state(&mut app, 40, 5);
+        app.scroll_up(5);
+
+        app.apply(AgentEvent::TextDelta("a reply".into()));
+        assert_eq!(app.new_messages(), 1, "a new assistant entry");
+        app.apply(AgentEvent::TextDelta(" grows".into()));
+        assert_eq!(app.new_messages(), 1, "the same entry, grown");
+    }
+
+    #[test]
+    fn the_button_label_names_the_count() {
+        assert_eq!(jump_label(0), "↓ Jump to bottom (Click)");
+        assert_eq!(jump_label(1), "↓ Jump to new message (Click)");
+        assert_eq!(jump_label(5), "↓ Jump to new messages (Click)");
+    }
+
+    #[test]
+    fn jumping_to_the_bottom_hides_the_button_and_follows() {
+        let mut app = scrollable(40);
+        draw_state(&mut app, 40, 5);
+        app.scroll_up(10);
+        app.apply(AgentEvent::TextDelta("new".into()));
+        assert!(app.shows_jump_button());
+
+        app.scroll_to_bottom();
+
+        assert!(!app.shows_jump_button());
+        assert!(app.stick_to_bottom, "jumping back resumes follow");
+        assert_eq!(app.new_messages(), 0);
+    }
+
+    #[test]
+    fn following_does_not_accumulate_new_messages() {
+        let mut app = scrollable(10);
+        draw_state(&mut app, 40, 5);
+        for _ in 0..3 {
+            app.apply(AgentEvent::TextDelta("x".into()));
+            draw_state(&mut app, 40, 5);
+        }
+        assert_eq!(app.new_messages(), 0, "follow consumes arrivals");
+        assert!(!app.shows_jump_button());
+    }
+
+    /// Clicking the button jumps to the bottom, like Claude's.
+    #[test]
+    fn clicking_the_button_jumps_to_the_bottom() {
+        let mut app = scrollable(40);
+        draw_state(&mut app, 40, 5);
+        app.scroll_up(10);
+        // Lay the button out as draw would: one row above the input.
+        app.button_area = Rect::new(0, 20, 40, 1);
+        assert!(app.shows_jump_button());
+
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 20,
+            row: 20,
+            modifiers: KeyModifiers::NONE,
+        }));
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 20,
+            row: 20,
+            modifiers: KeyModifiers::NONE,
+        }));
+
+        assert!(app.stick_to_bottom, "the click jumped to the bottom");
+        assert!(!app.shows_jump_button());
     }
 
     /// Streaming output must not drag the view back down: this is the bug where
