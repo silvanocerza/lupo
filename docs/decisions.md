@@ -483,3 +483,27 @@ is half-useless — and the in-app route keeps scrolling intact, whereas the
 alternative (drop mouse capture) is a trade, not a fix. The residual limitation is
 that the terminal's native Shift+drag is still needed for anything the app does not
 draw. **Status:** implemented.
+
+### ID-35: Follow new output, but never steal a scrolled view
+The transcript re-engaged auto-scroll on **every** agent event, so each streamed
+delta pulled the view back to the bottom and scrolling back through output during a
+run was impossible — the one moment you most want to look at what came before.
+
+Follow is now a real mode:
+
+- scrolling up (wheel, PageUp) **disengages** it, and nothing streamed will move
+  the view;
+- scrolling back to the bottom **re-engages** it, because the user has chosen to
+  see the newest output again;
+- it is set explicitly only by actions that expect it: submitting a message,
+  answering a permission prompt, running a local command, and `load_history`
+  replacing the transcript wholesale.
+
+`reconcile_follow(max_scroll)` owns the decision and runs during draw, where the
+content height is known. It compares against the **new** bottom, so if content
+shrank under the view (a tool block collapsing above), still being at the maximum
+counts as being at the bottom rather than silently disabling follow.
+
+**Rationale:** the alternative — following unconditionally — makes a running turn
+unreadable, since you cannot hold your place while text arrives. This matches Pi
+and Claude. **Status:** implemented.

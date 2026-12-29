@@ -58,6 +58,27 @@ to styled `Line`s; assistant text goes through a small Markdown renderer
 The scrollbar draws over the rightmost column (rather than reserving it) so the
 layout width stays stable — which is what makes the cache effective.
 
+### Following output
+
+The view **follows new output while it is at the bottom, and stops following the
+moment you scroll up**. Scrolling back to the bottom resumes following. This is
+what Pi and Claude do, and it is what makes a running turn readable: you can scroll
+back through earlier output while the model is still streaming.
+
+Follow was previously re-engaged on *every* agent event, so each streamed delta
+pulled the view back down and scrolling during a run was impossible. Follow is now
+only set when you do something that expects it: submitting a message, answering a
+permission prompt, running a local command, or the history being replaced
+wholesale by `load_history`.
+
+Two details worth knowing:
+
+- the resumed-follow check compares against the **new** bottom, so if content
+  shrank (a tool block collapsing above you), still being at the maximum scroll
+  counts as being at the bottom;
+- a **selection** is anchored to absolute transcript rows, so it moves with the
+  content instead of blocking it.
+
 ## Input and keys
 
 | Key | Action |

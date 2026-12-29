@@ -645,8 +645,6 @@ impl App {
                 self.layout_dirty = true;
             }
         }
-        // Keep the newest content in view.
-        self.stick_to_bottom = true;
     }
 
     fn append_assistant(&mut self, delta: &str) {
@@ -663,6 +661,20 @@ impl App {
             _ => self.transcript.push(Entry::Thinking(delta.to_string())),
         }
         self.mark_entry_dirty(self.transcript.len() - 1);
+    }
+
+    /// Settle the view against the content: pin to the newest output while
+    /// following, and re-engage follow once the user scrolls back to the bottom.
+    ///
+    /// This is what makes the transcript scrollable during a run. Follow used to
+    /// be re-engaged on every agent event, so each streamed delta pulled the view
+    /// back down and scrolling up mid-run was impossible.
+    fn reconcile_follow(&mut self, max_scroll: u16) {
+        if self.stick_to_bottom {
+            self.scroll = max_scroll;
+        } else if self.scroll >= max_scroll {
+            self.stick_to_bottom = true;
+        }
     }
 
     fn scroll_up(&mut self, amount: u16) {
@@ -878,9 +890,7 @@ impl App {
         let total = self.flat.len();
         let viewport = transcript_area.height as usize;
         let max_scroll = total.saturating_sub(viewport) as u16;
-        if self.stick_to_bottom {
-            self.scroll = max_scroll;
-        }
+        self.reconcile_follow(max_scroll);
         self.scroll = self.scroll.min(max_scroll);
         self.transcript_area = transcript_area;
 
@@ -1343,6 +1353,56 @@ mod tests {
         app.apply(AgentEvent::TextDelta("Hel".into()));
         app.apply(AgentEvent::TextDelta("lo".into()));
         assert_eq!(app.transcript(), &[Entry::Assistant("Hello".into())]);
+    }
+
+    /// Lays out a transcript tall enough to scroll, and returns the app.
+    fn scrollable(lines: usize) -> App {
+        let mut app = App::new();
+        for index in 0..lines {
+            app.transcript
+                .push(Entry::Assistant(format!("line {index}")));
+        }
+        app.ensure_layout(40);
+        app
+    }
+
+    /// Streaming output must not drag the view back down: this is the bug where
+    /// scrolling up during a run was impossible, because every delta re-engaged
+    /// follow.
+    #[test]
+    fn streaming_does_not_steal_a_scrolled_view() {
+        let mut app = scrollable(40);
+        app.scroll_up(5);
+        assert!(!app.stick_to_bottom, "scrolling up leaves follow mode");
+        let after_scroll = app.scroll;
+
+        app.apply(AgentEvent::TextDelta("more text".into()));
+        assert_eq!(app.scroll, after_scroll, "the view must not move");
+        assert!(!app.stick_to_bottom);
+    }
+
+    /// Follow stays on while the user has not scrolled, so new output is shown.
+    #[test]
+    fn streaming_follows_until_the_user_scrolls() {
+        let mut app = scrollable(40);
+        assert!(app.stick_to_bottom);
+        app.apply(AgentEvent::TextDelta("more text".into()));
+        assert!(app.stick_to_bottom, "follow is still engaged");
+    }
+
+    /// Scrolling back to the bottom resumes following, as Pi and Claude do.
+    #[test]
+    fn scrolling_back_to_the_bottom_resumes_follow() {
+        let mut app = scrollable(40);
+        // Lay out and draw once, so `scroll` and `max_scroll` are meaningful.
+        app.scroll_up(5);
+        // One row of viewport, so max_scroll is one less than the content.
+        app.transcript_area = Rect::new(0, 0, 40, 1);
+        let max = app.flat.len().saturating_sub(1) as u16;
+        app.scroll = max;
+        app.reconcile_follow(max);
+
+        assert!(app.stick_to_bottom, "back at the bottom means follow again");
     }
 
     #[test]
