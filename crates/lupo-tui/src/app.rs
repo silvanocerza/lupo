@@ -1,6 +1,5 @@
 //! The TUI application state and rendering.
 
-use std::cmp;
 use std::ops::Range;
 use std::time::Instant;
 
@@ -22,6 +21,7 @@ use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
 use crate::entry::Entry;
+use crate::wrap;
 use crate::{CommandInfo, CommandKind, Context, Input as UiInput, LocalAction};
 
 /// Rows scrolled per mouse wheel notch.
@@ -87,7 +87,11 @@ impl App {
     pub fn new() -> Self {
         let mut input = TextArea::default();
         input.set_wrap_mode(ratatui_textarea::WrapMode::WordOrGlyph);
-        input.set_block(input_block(false));
+        // ratatui-textarea underlines the whole cursor line by default, which
+        // makes ordinary text hard to read while typing. The cursor itself is
+        // already shown (reversed), so drop the line style entirely.
+        input.set_cursor_line_style(Style::default());
+        input.set_block(input_block());
         Self {
             exit: false,
             busy: false,
@@ -727,7 +731,7 @@ impl App {
 
     /// Render the app into the frame.
     pub fn draw(&mut self, frame: &mut Frame) {
-        let input_height = cmp::max(3, self.input.lines().len()) as u16 + 2;
+        let area = frame.area();
         let prompt_height: u16 = if self.pending.is_some() { 5 } else { 0 };
         let completions = self.completions();
         let completion_rows = completions.len().min(MAX_COMPLETIONS) as u16;
@@ -736,18 +740,21 @@ impl App {
         } else {
             0
         };
+        // The box grows with its text, so its height depends on the width it will
+        // get. With no left or right border the inner width is the frame's.
+        let input_height = input_height(self.input.lines(), area.width);
         let [
             transcript_area,
             completion_area,
             prompt_area,
             input_area,
             status_area,
-        ] = frame.area().layout(&Layout::vertical([
+        ] = area.layout(&Layout::vertical([
             Fill(1),
             Length(completion_height),
             Length(prompt_height),
             Length(input_height),
-            Length(2),
+            Length(STATUS_ROWS),
         ]));
 
         let elapsed = self.turn_started.map(|start| start.elapsed());
@@ -802,7 +809,7 @@ impl App {
             );
         }
 
-        self.input.set_block(input_block(self.busy));
+        self.input.set_block(input_block());
         self.input.render(input_area, frame.buffer_mut());
 
         // The status bar is last on screen, so it is drawn last here.
@@ -931,13 +938,42 @@ fn render_prompt(frame: &mut Frame, area: Rect, pending: &Pending) {
     );
 }
 
-fn input_block(busy: bool) -> Block<'static> {
-    let title = if busy { "Working…" } else { "Message" };
+/// Rows the status bar occupies.
+const STATUS_ROWS: u16 = 2;
+
+/// Rows the input box's top and bottom borders take.
+const BORDER_ROWS: u16 = 2;
+
+/// Most rows the input box may grow to, so it cannot crowd out the transcript.
+const MAX_INPUT_ROWS: u16 = 10;
+
+fn input_block() -> Block<'static> {
     Block::new()
         .border_style(Style::new().blue())
-        .border_set(symbols::border::LIGHT_DOUBLE_DASHED)
-        .borders(Borders::ALL)
-        .title(title)
+        .border_set(symbols::border::PLAIN)
+        .borders(Borders::TOP | Borders::BOTTOM)
+}
+
+/// The input box's height: its wrapped rows plus the two borders, growing with
+/// the text and capped at [`MAX_INPUT_ROWS`].
+///
+/// It takes the textarea's lines directly rather than a string. Joining them and
+/// splitting again would be lossy: `str::lines` drops a trailing empty line, so
+/// pressing Shift+Enter on the last row — which appends an empty line — would not
+/// grow the box while the cursor moved to the invisible row.
+///
+/// Each line is wrapped with the same wrapper the transcript uses, because the
+/// textarea word-wraps internally and does not expose its wrapped row count: a
+/// single long line would otherwise count as one row and overflow the box.
+fn input_height(lines: &[String], width: u16) -> u16 {
+    let usable = width.max(1) as usize;
+    let rows: usize = lines
+        .iter()
+        .map(|line| wrap::wrap_line(&Line::from(line.clone()), usable).len())
+        .map(|rows| rows.max(1))
+        .sum::<usize>()
+        .max(1);
+    (rows as u16).clamp(1, MAX_INPUT_ROWS) + BORDER_ROWS
 }
 
 #[cfg(test)]
@@ -963,6 +999,73 @@ mod tests {
                 shift: false,
             });
         }
+    }
+
+    fn rows(lines: &[&str]) -> Vec<String> {
+        lines.iter().map(|line| (*line).to_string()).collect()
+    }
+
+    /// The box starts at one row of text and grows with it, borders included.
+    #[test]
+    fn input_height_grows_with_the_text() {
+        // One empty row plus two borders.
+        assert_eq!(input_height(&rows(&[""]), 80), 3);
+        assert_eq!(input_height(&rows(&["hello"]), 80), 3);
+        assert_eq!(input_height(&rows(&["a", "b"]), 80), 4);
+        assert_eq!(input_height(&rows(&["a", "b", "c"]), 80), 5);
+    }
+
+    /// Shift+Enter on the last row appends an empty line: the box must grow even
+    /// though that line has no content. Passing a joined string here would lose
+    /// it, because `str::lines` drops a trailing empty line.
+    #[test]
+    fn input_height_grows_for_a_trailing_empty_line() {
+        assert_eq!(input_height(&rows(&["hi", ""]), 80), 4);
+        assert_eq!(input_height(&rows(&["hi", "", ""]), 80), 5);
+    }
+
+    /// A long single line must count as several wrapped rows, or it would
+    /// overflow the box the textarea word-wraps inside.
+    #[test]
+    fn input_height_counts_wrapped_rows() {
+        // 30 characters at width 10 wraps to three rows.
+        assert_eq!(input_height(&rows(&[&"x".repeat(30)]), 10), 5);
+        // Long words hard-break rather than overflow.
+        assert_eq!(input_height(&rows(&[&"y".repeat(25)]), 10), 5);
+    }
+
+    #[test]
+    fn input_height_is_capped() {
+        let many: Vec<String> = std::iter::repeat_n("line".to_string(), 50).collect();
+        assert_eq!(input_height(&many, 80), MAX_INPUT_ROWS + BORDER_ROWS);
+    }
+
+    /// Shift+Enter must actually grow the box end to end, which is the bug this
+    /// guards: the cursor moved to a row the box did not have.
+    #[test]
+    fn shift_enter_grows_the_input_box() {
+        let mut app = App::new();
+        type_text(&mut app, "hi");
+        let before = input_height(app.input.lines(), 80);
+
+        app.handle_input(Input {
+            key: Key::Enter,
+            ctrl: false,
+            alt: false,
+            shift: true,
+        });
+        let after = input_height(app.input.lines(), 80);
+
+        assert_eq!(before, 3);
+        assert_eq!(after, 4, "the box must grow with the new line");
+    }
+
+    /// ratatui-textarea underlines the cursor line by default; the input must
+    /// not carry that style, or ordinary text is hard to read while typing.
+    #[test]
+    fn the_cursor_line_is_not_underlined() {
+        let app = App::new();
+        assert_eq!(app.input.cursor_line_style(), Style::default());
     }
 
     #[test]

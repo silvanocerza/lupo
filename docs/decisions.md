@@ -422,6 +422,17 @@ the same places.
 The bar sits **below the input box**, at the very bottom, so the input stays put
 as the transcript scrolls and the eye returns to a fixed place for the figures.
 
+The **input box** carries top and bottom borders only (no sides, no title — the
+running state lives in the bar), and is **one row of text when empty**, growing
+with the content up to `MAX_INPUT_ROWS`. Its height is computed by wrapping the
+textarea's lines directly with the transcript's own wrapper, because the textarea
+word-wraps internally and does not expose its wrapped row count, so a single long
+line would be counted as one row and overflow the box. The lines are passed as a
+slice, never joined and split again: `str::lines` drops a trailing empty line, so
+the box would not grow when Shift+Enter appends one. The cursor line is **not**
+underlined — `ratatui-textarea` does that by default, which makes ordinary text
+hard to read while typing; the reversed cursor already marks the position.
+
 - **Row 1:** cwd (home abreviated to `~`), git branch, non-default permission
   mode, short session id — then `provider/model` and the thinking level.
 - **Row 2:** `↑in ↓out`, `R` (cache reads), `CH` (cache hit rate, `cache_read /

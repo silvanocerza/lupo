@@ -25,7 +25,9 @@ events, approvals, context, history, commands)` drives it.
 │     <tool result when expanded>              │  scrollbar drawn over the
 │                                              │  right edge when overflowing
 ├──────────────────────────────────────────────┤
-│  Message / Working…                          │  input box (grows)
+│  type a message…                             │  input box: top and bottom
+│                                              │  borders only, one row tall
+│                                              │  and growing with the text
 ├──────────────────────────────────────────────┤
 │ Lupo  ~/work/lupo (main) 2bad794e            │  status bar, row 1: where
 │             deepseek/v4 • high               │    (left) and which model
