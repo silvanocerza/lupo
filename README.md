@@ -135,6 +135,7 @@ lupo                          # new session in the current directory
 lupo --continue               # resume the most recent session for this directory
 lupo --resume <id>            # resume a session by id
 lupo --sessions               # list stored sessions
+lupo --delete <id>            # delete a stored session
 lupo --import-pi <path>       # import a Pi .jsonl file (or a directory of them)
 lupo --import-pi ~/.pi/agent/sessions
 ```

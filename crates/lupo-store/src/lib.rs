@@ -74,6 +74,9 @@ pub enum StoreError {
     /// A referenced session or entry does not exist.
     #[error("session not found")]
     Missing,
+    /// A session cannot be deleted because others forked from it.
+    #[error("session has {} child session(s): {}", .0.len(), .0.join(", "))]
+    HasChildren(Vec<String>),
     /// Stored data could not be interpreted.
     #[error("invalid stored data: {0}")]
     Decode(String),

@@ -22,12 +22,13 @@ const HELP: &str = "\
 Lupo - a coding agent.
 
 USAGE:
-    lupo [--continue | --resume <id> | --sessions | --help]
+    lupo [--continue | --resume <id> | --sessions | --delete <id> | --help]
 
 OPTIONS:
     -c, --continue      Resume the most recent session for this directory
         --resume <id>   Resume a session by id
         --sessions      List stored sessions and exit
+        --delete <id>   Delete a stored session and exit
         --import-pi <path>
                         Import a Pi session `.jsonl` file, or every `.jsonl`
                         under a directory (for example ~/.pi/agent/sessions),
@@ -43,6 +44,8 @@ enum Cli {
     Continue,
     /// List stored sessions and exit.
     List,
+    /// Delete a stored session and exit.
+    Delete(String),
     /// Import Pi session files and exit.
     Import(PathBuf),
     /// Print help and exit.
@@ -53,6 +56,7 @@ fn parse_args() -> Result<Cli> {
     let mut args = std::env::args().skip(1);
     let mut resume = None;
     let mut import = None;
+    let mut delete = None;
     let mut list = false;
     let mut continue_session = false;
 
@@ -72,6 +76,12 @@ fn parse_args() -> Result<Cli> {
                 import = Some(PathBuf::from(path));
             }
             "--sessions" => list = true,
+            "--delete" => {
+                delete = Some(
+                    args.next()
+                        .ok_or_else(|| eyre!("--delete needs a session id"))?,
+                );
+            }
             "-h" | "--help" => return Ok(Cli::Help),
             other => return Err(eyre!("unknown argument `{other}` (try --help)")),
         }
@@ -79,6 +89,8 @@ fn parse_args() -> Result<Cli> {
 
     if list {
         Ok(Cli::List)
+    } else if let Some(id) = delete {
+        Ok(Cli::Delete(id))
     } else if let Some(path) = import {
         Ok(Cli::Import(path))
     } else if let Some(id) = resume {
@@ -126,6 +138,10 @@ async fn main() -> Result<()> {
             );
         }
         return Ok(());
+    }
+
+    if let Cli::Delete(id) = &command {
+        return delete_session(&store, id).await;
     }
 
     if let Cli::Import(path) = &command {
@@ -301,6 +317,33 @@ async fn main() -> Result<()> {
         commands,
     )
     .await
+}
+
+/// Delete a stored session, or explain why it cannot be deleted.
+async fn delete_session(store: &Store, id: &str) -> Result<()> {
+    // Report what is going away before it goes.
+    let session = store
+        .get_session(id)
+        .await?
+        .ok_or_else(|| eyre!("no session `{id}`"))?;
+    match store.delete_session(id).await {
+        Ok(()) => {
+            println!(
+                "deleted {} ({}{})",
+                session.id,
+                session.cwd,
+                session
+                    .name
+                    .as_deref()
+                    .map(|name| format!(", {name}"))
+                    .unwrap_or_default()
+            );
+            Ok(())
+        }
+        // The store details why: a fork is refused rather than silently removed.
+        Err(err @ lupo_store::StoreError::HasChildren(_)) => Err(eyre!("{err}")),
+        Err(err) => Err(err.into()),
+    }
 }
 
 /// Import a Pi session file, or every `.jsonl` under a directory.

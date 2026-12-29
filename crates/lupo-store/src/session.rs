@@ -172,11 +172,41 @@ impl Store {
         .await?;
         Ok(rows.into_iter().map(Session::from).collect())
     }
+
+    /// Delete a session and everything it owns.
+    ///
+    /// The `entries`/`usage` tables cascade from `sessions`, so one statement
+    /// removes the whole tree. A session that other sessions forked from is
+    /// **refused** rather than deleted: `sessions.parent_session_id` has no
+    /// `ON DELETE` clause, so the delete would fail on a foreign key anyway, and
+    /// silently cascading to the children would destroy work the user did not ask
+    /// to remove.
+    pub async fn delete_session(&self, id: &str) -> Result<(), StoreError> {
+        let children: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM sessions WHERE parent_session_id = ? ORDER BY created_at",
+        )
+        .bind(id)
+        .fetch_all(self.pool())
+        .await?;
+        if !children.is_empty() {
+            return Err(StoreError::HasChildren(children));
+        }
+
+        let result = sqlx::query("DELETE FROM sessions WHERE id = ?")
+            .bind(id)
+            .execute(self.pool())
+            .await?;
+        if result.rows_affected() == 0 {
+            return Err(StoreError::Missing);
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use lupo_core::{ContentBlock, Message, UserMessage};
 
     #[tokio::test]
     async fn creates_and_reads_sessions() {
@@ -212,5 +242,69 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(&dir.path().join("sessions.db")).await.unwrap();
         assert!(store.get_session("nope").await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn deletes_a_session_and_its_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("sessions.db")).await.unwrap();
+        let session = store.create_session("/work", None).await.unwrap();
+        let message = Message::User(UserMessage {
+            content: vec![ContentBlock::text("hi")],
+            timestamp: 1,
+        });
+        store
+            .append_message(&session.id, None, &message)
+            .await
+            .unwrap();
+        assert_eq!(store.branch(&session.id).await.unwrap().len(), 1);
+
+        store.delete_session(&session.id).await.unwrap();
+
+        assert!(store.get_session(&session.id).await.unwrap().is_none());
+        assert!(store.list_sessions().await.unwrap().is_empty());
+        // The cascade took the entries with it.
+        let entries: i64 = sqlx::query_scalar("SELECT count(*) FROM entries WHERE session_id = ?")
+            .bind(&session.id)
+            .fetch_one(store.pool())
+            .await
+            .unwrap();
+        assert_eq!(entries, 0);
+    }
+
+    #[tokio::test]
+    async fn deleting_an_unknown_session_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("sessions.db")).await.unwrap();
+        assert!(matches!(
+            store.delete_session("nope").await,
+            Err(StoreError::Missing)
+        ));
+    }
+
+    /// A session other sessions forked from is refused, not silently cascaded.
+    #[tokio::test]
+    async fn refuses_to_delete_a_session_with_children() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("sessions.db")).await.unwrap();
+        let parent = store.create_session("/work", None).await.unwrap();
+        let child = store
+            .create_session("/work", Some(&parent.id))
+            .await
+            .unwrap();
+
+        let err = store.delete_session(&parent.id).await.unwrap_err();
+        match err {
+            StoreError::HasChildren(children) => assert_eq!(children, vec![child.id.clone()]),
+            other => panic!("expected HasChildren, got {other:?}"),
+        }
+        // Both survive.
+        assert!(store.get_session(&parent.id).await.unwrap().is_some());
+        assert!(store.get_session(&child.id).await.unwrap().is_some());
+
+        // Once the child is gone the parent can be deleted.
+        store.delete_session(&child.id).await.unwrap();
+        store.delete_session(&parent.id).await.unwrap();
+        assert!(store.list_sessions().await.unwrap().is_empty());
     }
 }

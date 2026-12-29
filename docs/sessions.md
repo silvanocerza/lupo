@@ -54,6 +54,7 @@ are JSON text.
 | `branch(session)` | the active branch's messages (`StoredMessage`) |
 | `context(session)` | the **model-visible** messages (compaction/edit aware) |
 | `add_compaction(...)` / `add_context_edit(...)` | write those entries |
+| `delete_session(id)` | delete a session and its entries (refuses a session with forks) |
 | `import_pi_session(path)` | import a Pi JSONL session |
 
 ## Context building
@@ -91,6 +92,7 @@ lupo                          # new session for the cwd
 lupo --continue               # resume the most recent session for the cwd
 lupo --resume <id>            # resume a session by id
 lupo --sessions               # list sessions and exit
+lupo --delete <id>            # delete a session and exit
 lupo --import-pi <path>       # import a .jsonl file or a directory of them
 lupo --import-pi ~/.pi/agent/sessions
 ```
@@ -107,4 +109,8 @@ the original entries are left in place.
 ## Not yet implemented
 
 - Branch navigation (`/tree`, fork/clone) and `bash_execution` entries.
-- Token/cost totals surfaced in the UI.
+- Token/cost totals surfaced in the UI — the status bar now shows them, so this
+  is done; the remaining gap is that nothing shows the *session's* id or name in
+  the UI.
+- Deleting from the TUI: `--delete` is CLI-only, since the UI has no session
+  picker (it knows nothing about other sessions).
