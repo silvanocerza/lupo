@@ -239,6 +239,19 @@ pub enum PermissionMode {
     Bypass,
 }
 
+impl std::fmt::Display for PermissionMode {
+    /// The name as written in `settings.toml`.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Default => "default",
+            Self::AcceptEdits => "acceptEdits",
+            Self::Plan => "plan",
+            Self::Bypass => "bypass",
+        };
+        f.write_str(name)
+    }
+}
+
 /// Permission configuration for the `builtin:permissions` plugin.
 ///
 /// Rules are `Tool` or `Tool(specifier)` (for example `Bash(npm run *)` or

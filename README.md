@@ -57,6 +57,10 @@ api_key = "$OPENROUTER_API_KEY"     # literal or $ENV / ${ENV}
 # system_prompt = "..."
 # append_system_prompt = "..."
 
+# Optional: reasoning effort — off | minimal | low | medium | high | xhigh | max.
+# Shown in the status bar when on.
+# thinking_level = "high"
+
 # Optional: external hooks on lifecycle events.
 # [[hooks]]
 # event = "beforeToolCall"

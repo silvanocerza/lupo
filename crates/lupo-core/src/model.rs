@@ -41,6 +41,45 @@ pub enum ThinkingLevel {
     Max,
 }
 
+impl ThinkingLevel {
+    /// Parse a level as written in `settings.toml`. Accepts case-insensitively
+    /// and treats the empty string as `Off`.
+    pub fn parse(value: &str) -> Option<Self> {
+        let value = value.trim().to_ascii_lowercase();
+        if value.is_empty() {
+            return Some(Self::Off);
+        }
+        Some(match value.as_str() {
+            "off" | "none" => Self::Off,
+            "minimal" => Self::Minimal,
+            "low" => Self::Low,
+            "medium" => Self::Medium,
+            "high" => Self::High,
+            "xhigh" | "x-high" => Self::XHigh,
+            "max" => Self::Max,
+            _ => return None,
+        })
+    }
+
+    /// The name as written in `settings.toml`.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::XHigh => "xhigh",
+            Self::Max => "max",
+        }
+    }
+
+    /// Whether reasoning is requested at all.
+    pub fn is_on(self) -> bool {
+        self != Self::Off
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -56,6 +95,32 @@ mod tests {
             reasoning: false,
         };
         assert_eq!(model.reference(), "openai/gpt-4o");
+    }
+
+    #[test]
+    fn parses_thinking_levels_as_written_in_settings() {
+        assert_eq!(ThinkingLevel::parse("high"), Some(ThinkingLevel::High));
+        assert_eq!(ThinkingLevel::parse("High"), Some(ThinkingLevel::High));
+        assert_eq!(ThinkingLevel::parse("xhigh"), Some(ThinkingLevel::XHigh));
+        assert_eq!(ThinkingLevel::parse(""), Some(ThinkingLevel::Off));
+        assert_eq!(ThinkingLevel::parse("nonsense"), None);
+    }
+
+    #[test]
+    fn thinking_level_names_round_trip() {
+        for level in [
+            ThinkingLevel::Off,
+            ThinkingLevel::Minimal,
+            ThinkingLevel::Low,
+            ThinkingLevel::Medium,
+            ThinkingLevel::High,
+            ThinkingLevel::XHigh,
+            ThinkingLevel::Max,
+        ] {
+            assert_eq!(ThinkingLevel::parse(level.name()), Some(level));
+        }
+        assert!(!ThinkingLevel::Off.is_on());
+        assert!(ThinkingLevel::High.is_on());
     }
 
     #[test]

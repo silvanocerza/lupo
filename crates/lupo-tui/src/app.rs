@@ -2,6 +2,7 @@
 
 use std::cmp;
 use std::ops::Range;
+use std::time::Instant;
 
 use lupo_agent::{AgentEvent, Approval, ApprovalRequest};
 use lupo_core::{ContentBlock, Message, Usage};
@@ -21,7 +22,7 @@ use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
 use crate::entry::Entry;
-use crate::{CommandInfo, CommandKind, Input as UiInput, LocalAction};
+use crate::{CommandInfo, CommandKind, Context, Input as UiInput, LocalAction};
 
 /// Rows scrolled per mouse wheel notch.
 const SCROLL_STEP: u16 = 3;
@@ -34,6 +35,8 @@ const MAX_COMPLETIONS: usize = 8;
 pub struct App {
     exit: bool,
     busy: bool,
+    /// Ambient session facts shown in the status bar.
+    context: Context,
     transcript: Vec<Entry>,
     input: TextArea<'static>,
     scroll: u16,
@@ -50,8 +53,11 @@ pub struct App {
     layout_dirty: bool,
     /// The wrapped transcript lines, concatenated across entries.
     flat: Vec<Line<'static>>,
-    model: String,
     usage: Usage,
+    /// The prompt tokens of the most recent request: how full the window is.
+    context_tokens: u64,
+    /// When the running turn started, for the elapsed-time display.
+    turn_started: Option<Instant>,
     history: Vec<String>,
     history_index: Option<usize>,
     /// A permission request awaiting the user's answer.
@@ -85,6 +91,7 @@ impl App {
         Self {
             exit: false,
             busy: false,
+            context: Context::default(),
             transcript: Vec::new(),
             input,
             scroll: 0,
@@ -95,8 +102,9 @@ impl App {
             rendered_width: 0,
             layout_dirty: true,
             flat: Vec::new(),
-            model: String::new(),
             usage: Usage::default(),
+            context_tokens: 0,
+            turn_started: None,
             history: Vec::new(),
             history_index: None,
             pending: None,
@@ -163,9 +171,13 @@ impl App {
         self.mark_all_dirty();
     }
 
-    /// Set the model label shown in the status bar.
-    pub fn with_model(mut self, model: impl Into<String>) -> Self {
-        self.model = model.into();
+    /// Set the ambient context shown in the status bar.
+    pub fn with_context(mut self, context: Context) -> Self {
+        // A resumed session carries its recorded totals and context size, so the
+        // bar opens where the last run left off rather than at zero.
+        self.usage = context.usage.unwrap_or_default();
+        self.context_tokens = context.context_tokens;
+        self.context = context;
         self
     }
 
@@ -494,14 +506,27 @@ impl App {
     fn add_usage(&mut self, usage: &Usage) {
         self.usage.input += usage.input;
         self.usage.output += usage.output;
+        self.usage.cache_read += usage.cache_read;
+        self.usage.cache_write += usage.cache_write;
         self.usage.total_tokens += usage.total_tokens;
         self.usage.cost.total += usage.cost.total;
+        // Reasoning is a subset of output; accumulate the optionals so the
+        // displayed totals match what the provider reported.
+        match (&mut self.usage.reasoning, usage.reasoning) {
+            (Some(total), Some(add)) => *total += add,
+            (slot @ None, Some(add)) => *slot = Some(add),
+            _ => {}
+        }
+        self.context_tokens = usage.input;
     }
 
     /// Fold an agent event into the transcript.
     pub fn apply(&mut self, event: AgentEvent) {
         match event {
-            AgentEvent::TurnStart => self.busy = true,
+            AgentEvent::TurnStart => {
+                self.busy = true;
+                self.turn_started = Some(Instant::now());
+            }
             AgentEvent::TextDelta(delta) => self.append_assistant(&delta),
             AgentEvent::ThinkingDelta(delta) => self.append_thinking(&delta),
             AgentEvent::ToolCallStarted {
@@ -554,17 +579,20 @@ impl App {
                     .push(Entry::Notice(format!("error: {message}")));
                 self.busy = false;
                 self.interrupting = false;
+                self.turn_started = None;
                 self.layout_dirty = true;
             }
             AgentEvent::Aborted => {
                 self.transcript.push(Entry::Notice("aborted".into()));
                 self.busy = false;
                 self.interrupting = false;
+                self.turn_started = None;
                 self.layout_dirty = true;
             }
             AgentEvent::Done => {
                 self.busy = false;
                 self.interrupting = false;
+                self.turn_started = None;
             }
             AgentEvent::History(messages) => {
                 self.load_history(&messages);
@@ -715,15 +743,23 @@ impl App {
             prompt_area,
             input_area,
         ] = frame.area().layout(&Layout::vertical([
-            Length(1),
+            Length(2),
             Fill(1),
             Length(completion_height),
             Length(prompt_height),
             Length(input_height),
         ]));
 
-        let status = status_line(self.busy, &self.model, &self.usage);
-        frame.render_widget(Paragraph::new(status), status_area);
+        let elapsed = self.turn_started.map(|start| start.elapsed());
+        let status = crate::status::lines(
+            self.busy,
+            &self.context,
+            &self.usage,
+            self.context_tokens,
+            elapsed,
+            status_area.width,
+        );
+        frame.render_widget(Paragraph::new(Text::from(status.to_vec())), status_area);
 
         if let Some(pending) = &self.pending {
             render_prompt(frame, prompt_area, pending);
@@ -893,36 +929,6 @@ fn render_prompt(frame: &mut Frame, area: Rect, pending: &Pending) {
     );
 }
 
-fn status_line(busy: bool, model: &str, usage: &Usage) -> Line<'static> {
-    let mut spans = vec![
-        Span::styled(
-            " Lupo ",
-            Style::new().fg(Color::Cyan).add_modifier(Modifier::BOLD),
-        ),
-        Span::raw(" "),
-    ];
-    if !model.is_empty() {
-        spans.push(Span::styled(
-            model.to_string(),
-            Style::new().fg(Color::DarkGray),
-        ));
-        spans.push(Span::raw("  "));
-    }
-    spans.push(if busy {
-        Span::styled("working…", Style::new().fg(Color::Yellow))
-    } else {
-        Span::styled("idle", Style::new().fg(Color::DarkGray))
-    });
-    if usage.total_tokens > 0 {
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            format!("↑{} ↓{}", usage.input, usage.output),
-            Style::new().fg(Color::DarkGray),
-        ));
-    }
-    Line::from(spans)
-}
-
 fn input_block(busy: bool) -> Block<'static> {
     let title = if busy { "Working…" } else { "Message" };
     Block::new()
@@ -1077,6 +1083,35 @@ mod tests {
         }));
         assert_eq!(app.usage.input, 10);
         assert_eq!(app.usage.total_tokens, 15);
+    }
+
+    /// A resumed session opens with its recorded totals, so the bar does not
+    /// reset to zero on every restart.
+    #[test]
+    fn context_seeds_the_usage_and_context_size() {
+        let context = Context {
+            usage: Some(Usage {
+                input: 7_100_000,
+                output: 1_200_000,
+                total_tokens: 8_300_000,
+                ..Usage::default()
+            }),
+            context_tokens: 61_000,
+            ..Context::default()
+        };
+        let app = App::new().with_context(context);
+
+        assert_eq!(app.usage.input, 7_100_000);
+        assert_eq!(app.usage.output, 1_200_000);
+        assert_eq!(app.context_tokens, 61_000);
+    }
+
+    /// Without a seed the bar starts empty; the default must not invent figures.
+    #[test]
+    fn context_without_usage_starts_at_zero() {
+        let app = App::new().with_context(Context::default());
+        assert_eq!(app.usage, Usage::default());
+        assert_eq!(app.context_tokens, 0);
     }
 
     #[test]

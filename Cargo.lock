@@ -1447,6 +1447,7 @@ dependencies = [
  "ratatui",
  "ratatui-textarea",
  "serde_json",
+ "tempfile",
  "tokio",
  "unicode-width",
 ]

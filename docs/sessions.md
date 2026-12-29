@@ -48,6 +48,8 @@ are JSON text.
 | `set_session_name(id, name)` | set/clear the display name |
 | `set_active_leaf(session, entry)` | move the branch tip |
 | `append_message(session, parent, &Message)` | store a message (and role detail + usage), advance the leaf |
+| `session_usage(session)` | token/cost totals recorded for the session (all branches) |
+| `last_context_tokens(session)` | the prompt size of the most recent request on the active branch |
 | `load_message(entry_id)` | reconstruct a `Message` |
 | `branch(session)` | the active branch's messages (`StoredMessage`) |
 | `context(session)` | the **model-visible** messages (compaction/edit aware) |

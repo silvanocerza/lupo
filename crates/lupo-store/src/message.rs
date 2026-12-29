@@ -368,6 +368,94 @@ impl Store {
         .await?;
         Ok(row.map(Into::into).unwrap_or_default())
     }
+
+    /// The token and cost totals recorded for a session.
+    ///
+    /// This is what a resumed session starts its status bar from, so the figures
+    /// carry over a restart instead of resetting to zero. It sums the whole
+    /// session rather than the active branch: usage is historical spend, which
+    /// does not stop being spent when a branch is abandoned.
+    pub async fn session_usage(&self, session: &str) -> Result<Usage, StoreError> {
+        let row = sqlx::query_as::<_, SessionUsageRow>(
+            "SELECT COALESCE(sum(input_tokens), 0) AS input_tokens, \
+             COALESCE(sum(output_tokens), 0) AS output_tokens, \
+             COALESCE(sum(cache_read), 0) AS cache_read, \
+             COALESCE(sum(cache_write), 0) AS cache_write, \
+             sum(cache_write_1h) AS cache_write_1h, \
+             sum(reasoning) AS reasoning, \
+             COALESCE(sum(total_tokens), 0) AS total_tokens, \
+             COALESCE(sum(cost_input), 0.0) AS cost_input, \
+             COALESCE(sum(cost_output), 0.0) AS cost_output, \
+             COALESCE(sum(cost_cache_read), 0.0) AS cost_cache_read, \
+             COALESCE(sum(cost_cache_write), 0.0) AS cost_cache_write, \
+             COALESCE(sum(cost_total), 0.0) AS cost_total \
+             FROM usage WHERE session_id = ?",
+        )
+        .bind(session)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(row.into())
+    }
+
+    /// The prompt size of the most recent request on the active branch.
+    ///
+    /// This is what the context gauge shows: how full the window is *now*. It is
+    /// deliberately not [`Store::session_usage`]'s `input`, which sums every
+    /// request and so grows without bound.
+    pub async fn last_context_tokens(&self, session: &str) -> Result<u64, StoreError> {
+        for entry in self.branch_entries(session).await?.iter().rev() {
+            if entry.kind != "message" {
+                continue;
+            }
+            let usage = self.load_usage(&entry.id).await?;
+            if usage.input > 0 {
+                return Ok(usage.input);
+            }
+        }
+        Ok(0)
+    }
+}
+
+/// Aggregated usage for a session.
+///
+/// [`UsageRow`] maps a single row; its `i64`/`f64` columns cannot be reused for
+/// a `sum`, which SQLite returns as `NULL` when every row is `NULL` (so the
+/// optionals need `sum` to stay `NULL` rather than becoming `0`).
+#[derive(sqlx::FromRow)]
+struct SessionUsageRow {
+    input_tokens: i64,
+    output_tokens: i64,
+    cache_read: i64,
+    cache_write: i64,
+    cache_write_1h: Option<i64>,
+    reasoning: Option<i64>,
+    total_tokens: i64,
+    cost_input: f64,
+    cost_output: f64,
+    cost_cache_read: f64,
+    cost_cache_write: f64,
+    cost_total: f64,
+}
+
+impl From<SessionUsageRow> for Usage {
+    fn from(row: SessionUsageRow) -> Self {
+        Usage {
+            input: row.input_tokens as u64,
+            output: row.output_tokens as u64,
+            cache_read: row.cache_read as u64,
+            cache_write: row.cache_write as u64,
+            cache_write_1h: row.cache_write_1h.map(|value| value as u64),
+            reasoning: row.reasoning.map(|value| value as u64),
+            total_tokens: row.total_tokens as u64,
+            cost: lupo_core::Cost {
+                input: row.cost_input,
+                output: row.cost_output,
+                cache_read: row.cost_cache_read,
+                cache_write: row.cost_cache_write,
+                total: row.cost_total,
+            },
+        }
+    }
 }
 
 fn block_from(row: BlockRow) -> Result<ContentBlock, StoreError> {
@@ -547,5 +635,130 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(total, 14);
+    }
+
+    #[tokio::test]
+    async fn session_usage_sums_every_assistant_turn() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        let mut parent = None;
+        for _ in 0..3 {
+            parent = Some(
+                store
+                    .append_message(&session.id, parent.as_deref(), &user("hi"))
+                    .await
+                    .unwrap(),
+            );
+            parent = Some(
+                store
+                    .append_message(
+                        &session.id,
+                        parent.as_deref(),
+                        &assistant("ok", StopReason::Stop),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        let usage = store.session_usage(&session.id).await.unwrap();
+        assert_eq!(usage.input, 30);
+        assert_eq!(usage.output, 12);
+        assert_eq!(usage.total_tokens, 42);
+    }
+
+    /// A session with no usage rows must report zeroes, not fail or return nulls.
+    #[tokio::test]
+    async fn session_usage_of_an_empty_session_is_zero() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        let usage = store.session_usage(&session.id).await.unwrap();
+        assert_eq!(usage, Usage::default());
+    }
+
+    /// Cache and reasoning columns are nullable, and `sum` over an all-NULL
+    /// column stays NULL; that must surface as `None`, not `Some(0)`.
+    #[tokio::test]
+    async fn session_usage_keeps_unreported_optionals_absent() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        store
+            .append_message(&session.id, None, &assistant("ok", StopReason::Stop))
+            .await
+            .unwrap();
+
+        let usage = store.session_usage(&session.id).await.unwrap();
+        assert_eq!(usage.cache_write_1h, None);
+        // `reasoning` is likewise not reported by this fixture.
+        assert_eq!(usage.reasoning, None);
+        assert_eq!(usage.input, 10);
+    }
+
+    /// Usage is historical spend, so it covers the whole session rather than the
+    /// active branch.
+    #[tokio::test]
+    async fn session_usage_is_not_limited_to_the_active_branch() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        let first = store
+            .append_message(&session.id, None, &assistant("one", StopReason::Stop))
+            .await
+            .unwrap();
+        let second = store
+            .append_message(
+                &session.id,
+                Some(&first),
+                &assistant("two", StopReason::Stop),
+            )
+            .await
+            .unwrap();
+        let _ = second;
+
+        // Move the branch back to the first entry, abandoning the second.
+        store
+            .set_active_leaf(&session.id, Some(&first))
+            .await
+            .unwrap();
+
+        let usage = store.session_usage(&session.id).await.unwrap();
+        assert_eq!(usage.input, 20, "both turns were still paid for");
+    }
+
+    /// The gauge wants the *last* request's prompt size, not the running sum.
+    #[tokio::test]
+    async fn last_context_tokens_is_the_most_recent_request() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        let mut parent = None;
+        for _ in 0..3 {
+            parent = Some(
+                store
+                    .append_message(&session.id, parent.as_deref(), &user("hi"))
+                    .await
+                    .unwrap(),
+            );
+            parent = Some(
+                store
+                    .append_message(
+                        &session.id,
+                        parent.as_deref(),
+                        &assistant("ok", StopReason::Stop),
+                    )
+                    .await
+                    .unwrap(),
+            );
+        }
+
+        // Each assistant turn reports input 10; the sum is 30 but the gauge
+        // must read 10.
+        assert_eq!(store.last_context_tokens(&session.id).await.unwrap(), 10);
+        assert_eq!(store.session_usage(&session.id).await.unwrap().input, 30);
+    }
+
+    #[tokio::test]
+    async fn last_context_tokens_of_an_empty_session_is_zero() {
+        let (_dir, store) = store().await;
+        let session = store.create_session("/work", None).await.unwrap();
+        assert_eq!(store.last_context_tokens(&session.id).await.unwrap(), 0);
     }
 }

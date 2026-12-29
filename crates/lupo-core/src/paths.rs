@@ -176,7 +176,8 @@ fn absolute_env(var: &str) -> Option<PathBuf> {
     }
 }
 
-fn home_dir() -> PathBuf {
+/// The user's home directory, from `HOME` (`USERPROFILE` on Windows).
+pub fn home_dir() -> PathBuf {
     #[cfg(windows)]
     let var = "USERPROFILE";
     #[cfg(not(windows))]
@@ -188,9 +189,34 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// Render `path` with the home directory shortened to `~`.
+///
+/// `/Users/you/work` becomes `~/work`; a path outside the home directory is
+/// left as-is. Used for the status bar.
+pub fn abbreviate_home(path: &Path) -> String {
+    let home = home_dir();
+    match path.strip_prefix(&home) {
+        Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Ok(rest) => format!("~/{}", rest.display()),
+        Err(_) => path.display().to_string(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn abbreviates_the_home_directory() {
+        let home = home_dir();
+        assert_eq!(abbreviate_home(&home), "~");
+        assert_eq!(abbreviate_home(&home.join("work/lupo")), "~/work/lupo");
+        // A path that merely shares a prefix is not shortened.
+        assert_eq!(
+            abbreviate_home(Path::new("/definitely/not/home")),
+            "/definitely/not/home"
+        );
+    }
 
     #[test]
     fn with_roots_maps_accessors() {

@@ -7,11 +7,36 @@
 
 mod app;
 mod entry;
+mod format;
 mod markdown;
+mod status;
 mod wrap;
 
 pub use app::App;
 pub use entry::Entry;
+/// The git branch for `dir`, if it is inside a checkout.
+///
+/// Reads `.git/HEAD` directly, walking up the tree, so it costs one small file
+/// read and needs no git process. Worktrees and submodules (where `.git` is a
+/// file pointing elsewhere) report `None` rather than a wrong answer.
+pub fn detect_branch(dir: &Path) -> Option<String> {
+    for ancestor in dir.ancestors() {
+        let head = ancestor.join(".git").join("HEAD");
+        let Ok(contents) = std::fs::read_to_string(&head) else {
+            continue;
+        };
+        let reference = contents.trim().strip_prefix("ref: ")?;
+        // Branch names may contain slashes (`feat/x`), so strip the known
+        // prefix rather than taking the last path component.
+        let branch = reference
+            .strip_prefix("refs/heads/")
+            .unwrap_or_else(|| reference.rsplit('/').next().unwrap_or(reference));
+        if !branch.is_empty() {
+            return Some(branch.to_string());
+        }
+    }
+    None
+}
 
 /// What the UI sends to the worker.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +57,32 @@ impl Input {
             Self::Compact | Self::Interrupt => None,
         }
     }
+}
+
+/// Ambient facts about the session, shown in the status bar.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Context {
+    /// The working directory (already home-abbreviated).
+    pub cwd: Option<String>,
+    /// The current git branch, when the working directory is a checkout.
+    pub branch: Option<String>,
+    /// The session id.
+    pub session: Option<String>,
+    /// The active permission mode.
+    pub permission_mode: Option<String>,
+    /// `provider/model`, shown top-right.
+    pub model: Option<String>,
+    /// The reasoning effort in force, when reasoning is on.
+    pub thinking_level: Option<String>,
+    /// The model's context window, for the context gauge.
+    pub context_window: Option<u64>,
+    /// The token count at which the agent compacts.
+    pub compaction_threshold: Option<u64>,
+    /// Usage recorded for this session before the UI started, so a resumed
+    /// session shows its totals instead of starting from zero.
+    pub usage: Option<lupo_core::Usage>,
+    /// The last request's prompt tokens, for the context gauge.
+    pub context_tokens: u64,
 }
 
 /// A slash command available in the input.
@@ -72,6 +123,7 @@ pub enum LocalAction {
     Interrupt,
 }
 
+use std::path::Path;
 use std::time::Duration;
 
 use color_eyre::eyre::Result;
@@ -92,14 +144,11 @@ pub async fn run(
     input: UnboundedSender<Input>,
     mut events: UnboundedReceiver<AgentEvent>,
     mut approvals: UnboundedReceiver<(ApprovalRequest, oneshot::Sender<Approval>)>,
-    model: Option<String>,
+    context: Context,
     history: Vec<Message>,
     commands: Vec<CommandInfo>,
 ) -> Result<()> {
-    let mut app = App::new().with_commands(commands);
-    if let Some(model) = model {
-        app = app.with_model(model);
-    }
+    let mut app = App::new().with_commands(commands).with_context(context);
     app.load_history(&history);
 
     // Crossterm's `event::read` is blocking, so read events on a dedicated
@@ -140,4 +189,47 @@ pub async fn run(
     let _ = execute!(std::io::stdout(), DisableMouseCapture);
     ratatui::restore();
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_the_branch_of_a_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        assert_eq!(detect_branch(dir.path()).as_deref(), Some("main"));
+    }
+
+    #[test]
+    fn detects_the_branch_from_a_nested_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "ref: refs/heads/feat/x\n").unwrap();
+        let nested = dir.path().join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+
+        assert_eq!(detect_branch(&nested).as_deref(), Some("feat/x"));
+    }
+
+    #[test]
+    fn a_detached_head_has_no_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let git = dir.path().join(".git");
+        std::fs::create_dir_all(&git).unwrap();
+        std::fs::write(git.join("HEAD"), "2bad794e73bb4a6ba4efd85aa272b461\n").unwrap();
+
+        assert_eq!(detect_branch(dir.path()), None);
+    }
+
+    #[test]
+    fn outside_a_checkout_there_is_no_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(detect_branch(dir.path()), None);
+    }
 }

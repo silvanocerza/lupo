@@ -1,23 +1,37 @@
 # Terminal UI
 
 `lupo-tui` renders the interactive session with ratatui. `lupo_tui::run(input,
-events, model, history)` drives it.
+events, approvals, context, history, commands)` drives it.
+
+## Modules
+
+| Module | Contents |
+|---|---|
+| `lib.rs` | `run`, `Input`, `Context`, `CommandInfo`, `detect_branch` |
+| `app.rs` | the `App` state, key handling, layout, and the draw loop |
+| `entry.rs` | transcript entries and their line rendering |
+| `status.rs` | the two-row status bar |
+| `format.rs` | shared helpers: `justify`, `compact`, `elapsed`, session ids |
+| `markdown.rs`, `wrap.rs` | light Markdown, and unicode-width-aware wrapping |
 
 ## Layout
 
 ```
-┌─────────────────────────────────────────────┐
-│  Lupo  <model>  idle/working…  ↑in ↓out      │  status line (1 row)
-├─────────────────────────────────────────────┤
+┌──────────────────────────────────────────────┐
+│ Lupo  ~/work/lupo (main) 2bad794e            │  status bar, row 1: where
+│             deepseek/v4 • high               │    (left) and which model
+│ ↑7.1M ↓1.2M R3.5M CH49.3% $7.113 6.1%/1.0M   │  status bar, row 2: usage and
+│              (auto)              working… 12s│    window (left), state (right)
+├──────────────────────────────────────────────┤
 │  › user message                              │
 │                                              │  transcript (fills)
 │  assistant text (light Markdown)             │
 │  ✓ read {"path":"a.txt"}                     │
 │     <tool result when expanded>              │  scrollbar drawn over the
 │                                              │  right edge when overflowing
-├─────────────────────────────────────────────┤
+├──────────────────────────────────────────────┤
 │  Message / Working…                          │  input box (grows)
-└─────────────────────────────────────────────┘
+└──────────────────────────────────────────────┘
 ```
 
 ## Transcript entries
@@ -92,8 +106,39 @@ live from `AgentEvent`s.
 
 ## Status bar
 
-`Lupo`, the model label, busy/idle, and accumulated token usage (`↑in ↓out`),
-tracked from `AgentEvent::Usage`.
+Two rows; each row has a left and a right half, pushed apart by a gap that is
+dropped when the row is too narrow.
+
+**Row 1** — *Lupo*, the **working directory** (home abbreviated to `~`), the
+**git branch** in parentheses, a **non-default permission mode**, and the short
+**session id**; on the right, `provider/model` and, when reasoning is on, the
+**thinking level**.
+
+The branch is read from `.git/HEAD` — one file read, no git process — and is
+omitted outside a checkout or on a detached HEAD. `default` is the norm so it
+stays silent.
+
+**Row 2** — cumulative usage and the context gauge, then run state on the right:
+
+| Field | Meaning |
+|---|---|
+| `↑in` `↓out` | cumulative prompt and completion tokens |
+| `R` | tokens served from the prompt cache (`cache_read`) |
+| `CH` | cache hit rate, `cache_read / input` — a high rate is cheap |
+| `$` | cumulative cost |
+| `6.1%/1.0M` | the **last request's** prompt tokens against the model's context window, turning yellow as the compaction threshold approaches |
+| `(auto)` | the next compaction is automatic; `(manual)` past the threshold, where only `/compact` will do it |
+| `working… 12s` | the running turn and its elapsed time |
+
+On resume the bar is seeded from the store rather than starting at zero:
+`Store::session_usage` supplies the token and cost totals, and
+`Store::last_context_tokens` the gauge. The two are deliberately different
+figures — the totals accumulate over every request, while the gauge reads the
+most recent one, since *that* is how full the window is. Usage totals cover the
+whole session, not just the active branch, because it is spend already incurred.
+
+`lupo_tui::Context` carries these session facts from the CLI; the usage half
+accumulates from `AgentEvent::Usage` as the session runs.
 
 ## UI extensibility
 
@@ -108,6 +153,7 @@ Decided against for now; revisit later.
 
 - Per-entry mouse collapse works for tool blocks only.
 - No selection/copy.
-- The status bar does not show the session id or cost.
-- No slash-command completion (commands are not wired yet).
+- The status bar does not show which tool is running or how far into a turn the
+  agent is; the turn counter the agent already tracks is dropped before it
+  reaches the UI (`AgentEvent::TurnStart` carries no number).
 - Structure is not yet plugin-extensible (see above).

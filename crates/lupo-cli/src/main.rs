@@ -7,7 +7,9 @@ use std::sync::Arc;
 use color_eyre::eyre::{Result, eyre};
 use lupo_agent::{Agent, AgentEvent};
 use lupo_ai::{CompactContext, Compactor, Provider};
-use lupo_core::{ContentBlock, Message, Model, Paths, Settings, UserMessage, now_millis};
+use lupo_core::{
+    ContentBlock, Message, Model, Paths, Settings, ThinkingLevel, UserMessage, now_millis,
+};
 use lupo_plugins::{
     ClaudeCompatPlugin, CommandsPlugin, CompactionPlugin, Discovery, HooksPlugin, McpPlugin,
     MemoryPlugin, PermissionsPlugin, PluginRegistry, RemotePlugin, SkillsPlugin, TrustStore,
@@ -189,6 +191,7 @@ async fn main() -> Result<()> {
         reasoning: overrides.reasoning.unwrap_or(false),
     };
     let model_label = format!("{provider_name}/{model_id}");
+    let context_window = model.context_window;
 
     let cwd = project_root.unwrap_or_else(|| std::env::current_dir().unwrap_or_default());
     let cwd_label = cwd.to_string_lossy().into_owned();
@@ -209,6 +212,10 @@ async fn main() -> Result<()> {
     tracing::info!(session = %session.id, "session ready");
 
     let history = store.context(&session.id).await?;
+    // Restore the status bar's figures: the session's recorded totals, and the
+    // prompt size of the last request so the context gauge is meaningful.
+    let restored_usage = store.session_usage(&session.id).await?;
+    let restored_context_tokens = store.last_context_tokens(&session.id).await?;
     let executor = Arc::new(builtins::RegistryExecutor {
         registry: tools.clone(),
         cwd: cwd.clone(),
@@ -229,10 +236,11 @@ async fn main() -> Result<()> {
         })
     });
     let (approval_tx, approval_rx) = mpsc::unbounded_channel();
+    let compaction_threshold = compaction.as_ref().map(|c| c.threshold);
     let mut agent = Agent::new(model, provider, executor)
         .with_events(bus)
         .with_registry(tools.clone())
-        .with_cwd(cwd)
+        .with_cwd(&cwd)
         .with_messages(history.clone())
         .with_approver(Arc::new(builtins::ChannelApprover::new(approval_tx)));
     if let Some(system) = &settings.system_prompt {
@@ -241,6 +249,25 @@ async fn main() -> Result<()> {
     if let Some(append) = &settings.append_system_prompt {
         agent = agent.with_append_system(append.clone());
     }
+
+    // `thinking_level` used to be parsed and then ignored; apply it here.
+    let thinking_level = settings
+        .thinking_level
+        .as_deref()
+        .and_then(ThinkingLevel::parse);
+    if let Some(level) = thinking_level {
+        if settings.thinking_level.as_deref() != Some(level.name()) {
+            tracing::warn!(
+                value = settings.thinking_level.as_deref().unwrap_or_default(),
+                "unrecognized thinking_level; ignoring it"
+            );
+        } else {
+            agent = agent.with_thinking_level(level);
+        }
+    }
+    let thinking_label = thinking_level
+        .filter(|level| level.is_on())
+        .map(|level| level.name().to_string());
 
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let (event_tx, event_rx) = mpsc::unbounded_channel();
@@ -258,7 +285,18 @@ async fn main() -> Result<()> {
         input_tx,
         event_rx,
         approval_rx,
-        Some(model_label),
+        lupo_tui::Context {
+            cwd: Some(lupo_core::abbreviate_home(&cwd)),
+            branch: lupo_tui::detect_branch(&cwd),
+            session: Some(session.id.clone()),
+            permission_mode: Some(settings.permissions.mode.to_string()),
+            model: Some(model_label),
+            thinking_level: thinking_label,
+            context_window: Some(context_window),
+            compaction_threshold,
+            usage: Some(restored_usage),
+            context_tokens: restored_context_tokens,
+        },
         history,
         commands,
     )

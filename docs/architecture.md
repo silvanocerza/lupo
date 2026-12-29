@@ -15,7 +15,7 @@ like Claude Code while shipping as disableable plugins.
 | `lupo-agent` | Agent turn loop, tool dispatch, event dispatch, system-prompt assembly | core, ai, plugins |
 | `lupo-plugins` | Manifest, discovery, trust, event bus, registry, resources, JSON-RPC host, hooks | core, ai, tools |
 | `lupo-store` | SQLite session store, context building, Pi importer | core |
-| `lupo-tui` | ratatui UI: transcript, input, rendering | core, agent |
+| `lupo-tui` | ratatui UI: transcript, input, status bar, rendering | core, agent |
 | `lupo-cli` | `lupo` binary: wiring, CLI flags, plugin loading, worker | all |
 
 Dependencies flow downward (the CLI sits on top). One deliberate exception is

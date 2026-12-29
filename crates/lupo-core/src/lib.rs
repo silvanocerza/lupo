@@ -14,7 +14,7 @@ pub use message::{
     AssistantMessage, Message, StopReason, SystemMessage, ToolResultMessage, UserMessage,
 };
 pub use model::{Model, ThinkingLevel};
-pub use paths::Paths;
+pub use paths::{Paths, abbreviate_home};
 pub use settings::{
     Compaction, HookConfig, Mcp, McpAuth, McpExposure, McpServer, ModelConfig, PermissionMode,
     Permissions, Plugins, ProviderConfig, Settings, SettingsError, Web, WebProvider, WebSearch,

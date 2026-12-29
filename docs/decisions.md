@@ -411,3 +411,33 @@ case.
 
 **Status:** decided, not implemented — tracked in
 [roadmap](roadmap.md#cross-cutting--parked).
+
+### ID-32: The status bar mirrors Pi's two rows
+One row was not enough: cwd, branch, session, model, permission mode, usage, the
+context gauge, and run state cannot share 80 columns. The bar is therefore **two
+rows**, each split into a left and a right half pushed apart by a gap that is
+dropped when the row is too narrow — the shape Pi uses, so the same facts land in
+the same places.
+
+- **Row 1:** cwd (home abreviated to `~`), git branch, non-default permission
+  mode, short session id — then `provider/model` and the thinking level.
+- **Row 2:** `↑in ↓out`, `R` (cache reads), `CH` (cache hit rate, `cache_read /
+  input`), `$cost`, `percent/window`, and `(auto)`/`(manual)` for the next
+  compaction — then the run state and elapsed turn time.
+
+The branch comes from reading `.git/HEAD` and walking up, not a git subprocess,
+so it costs one small file read at startup. The context gauge turns yellow as the
+compaction threshold approaches, which is the only way to see a compaction coming.
+`Context` grew to carry these facts; the model label moved out of `App` into it.
+
+**Rationale:** most of this was already known to the system and simply not shown —
+the session id, the mode, the cost, the token counts. **Status:** implemented.
+
+### ID-33: `thinking_level` was parsed and silently ignored
+`Settings::thinking_level` was read from `settings.toml`, validated by nothing,
+and never applied: `Agent::with_thinking_level` existed and was tested, but no
+caller called it, so a configured level had no effect — a silent no-op rather than
+an error. The CLI now parses it through `ThinkingLevel::parse`, applies it, warns
+on an unrecognized value, and reports the level in the status bar. Found while
+building ID-32 and fixed there rather than recorded as a separate change.
+**Status:** implemented.
