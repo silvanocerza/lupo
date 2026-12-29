@@ -9,6 +9,7 @@ mod app;
 mod entry;
 mod format;
 mod markdown;
+mod selection;
 mod status;
 mod wrap;
 
@@ -123,6 +124,7 @@ pub enum LocalAction {
     Interrupt,
 }
 
+use std::io::Write;
 use std::path::Path;
 use std::time::Duration;
 
@@ -179,6 +181,14 @@ pub async fn run(
             Some(event) = events.recv() => app.apply(event),
             Some((request, respond)) = approvals.recv() => app.set_pending(request, respond),
             _ = tick.tick() => {}
+        }
+
+        // A copy is queued during event handling and written here, so the
+        // sequence never interleaves with a draw.
+        if let Some(sequence) = app.take_clipboard() {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(sequence.as_bytes());
+            let _ = out.flush();
         }
 
         if app.is_exit() {

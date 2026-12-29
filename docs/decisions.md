@@ -455,3 +455,31 @@ an error. The CLI now parses it through `ThinkingLevel::parse`, applies it, warn
 on an unrecognized value, and reports the level in the status bar. Found while
 building ID-32 and fixed there rather than recorded as a separate change.
 **Status:** implemented.
+
+### ID-34: Selection is in-app, and the clipboard is OSC 52
+Mouse capture is enabled for wheel scrolling and click-to-collapse, which is
+exactly what stops the terminal doing its own text selection — so with capture on,
+output could not be copied at all. Turning capture off would fix the copy and
+break scrolling, so selection instead lives in the app over the **wrapped
+transcript rows** it already caches.
+
+- A selection is an anchor and a cursor in `(row, col)`, where `row` is absolute
+  (so it survives scrolling) and `col` is a character offset in that row.
+- A **drag** selects; a press with no movement is still a click, so tool blocks
+  keep toggling. Dragging past an edge clamps to that edge rather than being
+  ignored, so a selection can run to the end of the visible area.
+- **Ctrl+C** copies, and **Ctrl+Shift+C** is accepted too because some terminals
+  take Ctrl+C for SIGINT before the app sees it.
+- The copy is written as an **OSC 52** escape (`ESC ] 52 ; c ; <base64> BEL`)
+  rather than through an OS clipboard library: no dependency, works over SSH, and
+  every current terminal understands it. The sequence is queued during event
+  handling and flushed after the draw, never interleaved with the renderer.
+- Selected cells are **restyled, not rewritten**: the selection style is patched
+  onto each cell's existing style, so the text keeps its own colours and the
+  copied text is the text, not a rendering of it.
+
+**Rationale:** the missing capability was a real gap — output you cannot extract
+is half-useless — and the in-app route keeps scrolling intact, whereas the
+alternative (drop mouse capture) is a trade, not a fix. The residual limitation is
+that the terminal's native Shift+drag is still needed for anything the app does not
+draw. **Status:** implemented.

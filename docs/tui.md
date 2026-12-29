@@ -11,6 +11,7 @@ events, approvals, context, history, commands)` drives it.
 | `app.rs` | the `App` state, key handling, layout, and the draw loop |
 | `entry.rs` | transcript entries and their line rendering |
 | `status.rs` | the two-row status bar |
+| `selection.rs` | transcript selection and the OSC 52 clipboard |
 | `format.rs` | shared helpers: `justify`, `compact`, `elapsed`, session ids |
 | `markdown.rs`, `wrap.rs` | light Markdown, and unicode-width-aware wrapping |
 
@@ -66,6 +67,8 @@ layout width stays stable — which is what makes the cache effective.
 | Up / Down | recall history (when the input is empty) |
 | PageUp / PageDown | scroll the transcript |
 | Mouse wheel | scroll |
+| Drag across the transcript | select text |
+| Ctrl+C / Ctrl+Shift+C | copy the selection to the clipboard |
 | Click a tool line | toggle that tool block |
 | Ctrl+O | expand all tool output (or collapse all) |
 | Esc | interrupt the running turn; quit when idle |
@@ -83,6 +86,23 @@ and `/compact` which asks the worker to compact the history) and **prompt** ones
 contributed by plugins (`builtin:commands` Markdown templates, `/skill:<name>`)
 which are expanded and submitted. See [plugin-system.md](plugin-system.md) and
 [decisions.md](decisions.md#id-22-local-commands-run-in-the-ui-without-a-model-call).
+
+## Selecting and copying
+
+Mouse capture is on — it is what makes wheel scrolling and click-to-collapse work
+— so the terminal cannot run its own selection. Selecting therefore happens in the
+app: **drag** across the transcript to select, and **Ctrl+C** (or Ctrl+Shift+C, in
+terminals that intercept the former) copies it. A press with no drag is still a
+click, so tool blocks keep toggling as before.
+
+The copy goes over **OSC 52**, not an OS clipboard library: it needs no
+dependency, works over SSH, and is understood by every current terminal. The
+sequence is written after the draw rather than during it, so it never interleaves
+with the renderer.
+
+Note this means the terminal's own `Shift`+drag (or `Alt`+drag, depending on the
+emulator) is still the way to copy output the app does not show — such as the
+final screen after Lupo exits.
 
 ## Interrupting a turn
 
@@ -154,7 +174,6 @@ Decided against for now; revisit later.
 ## Limitations / parked polish
 
 - Per-entry mouse collapse works for tool blocks only.
-- No selection/copy.
 - The status bar does not show which tool is running or how far into a turn the
   agent is; the turn counter the agent already tracks is dropped before it
   reaches the UI (`AgentEvent::TurnStart` carries no number).

@@ -21,6 +21,7 @@ use ratatui_textarea::{Input, Key, TextArea};
 use tokio::sync::oneshot;
 
 use crate::entry::Entry;
+use crate::selection::{self, Selection};
 use crate::wrap;
 use crate::{CommandInfo, CommandKind, Context, Input as UiInput, LocalAction};
 
@@ -62,6 +63,12 @@ pub struct App {
     history_index: Option<usize>,
     /// A permission request awaiting the user's answer.
     pending: Option<Pending>,
+    /// The transcript selection, if the user is dragging one.
+    selection: Option<Selection>,
+    /// Whether the left button is down, so a drag extends the selection.
+    dragging: bool,
+    /// A clipboard escape sequence to write after the next draw.
+    clipboard: Option<String>,
     /// Whether an interrupt is in flight, so Escape is not sent repeatedly.
     interrupting: bool,
     /// Slash commands available in this session.
@@ -112,6 +119,9 @@ impl App {
             history: Vec::new(),
             history_index: None,
             pending: None,
+            selection: None,
+            dragging: false,
+            clipboard: None,
             interrupting: false,
             commands: local_commands(),
             completion_index: None,
@@ -242,6 +252,14 @@ impl App {
                     self.toggle_all_tools();
                     return None;
                 }
+                // Both spellings copy: Ctrl+Shift+C works in terminals that do
+                // not intercept it, Ctrl+C in the rest.
+                if key.modifiers.contains(KeyModifiers::CONTROL)
+                    && matches!(key.code, KeyCode::Char('c' | 'C'))
+                {
+                    self.copy_selection();
+                    return None;
+                }
                 match key.code {
                     KeyCode::PageUp => {
                         self.scroll_up(SCROLL_PAGE);
@@ -256,14 +274,36 @@ impl App {
             }
             Event::Mouse(mouse) => {
                 match mouse.kind {
-                    MouseEventKind::ScrollUp => self.scroll_up(SCROLL_STEP),
-                    MouseEventKind::ScrollDown => self.scroll_down(SCROLL_STEP),
-                    MouseEventKind::Down(MouseButton::Left) => {
-                        self.handle_click(mouse.column, mouse.row)
+                    MouseEventKind::ScrollUp => {
+                        self.scroll_up(SCROLL_STEP);
+                        None
                     }
-                    _ => {}
+                    MouseEventKind::ScrollDown => {
+                        self.scroll_down(SCROLL_STEP);
+                        None
+                    }
+                    MouseEventKind::Down(MouseButton::Left) => {
+                        self.dragging = true;
+                        self.selection = None;
+                        self.drag_to(mouse.column, mouse.row);
+                        None
+                    }
+                    MouseEventKind::Drag(MouseButton::Left) => {
+                        self.drag_to(mouse.column, mouse.row);
+                        None
+                    }
+                    MouseEventKind::Up(MouseButton::Left) => {
+                        self.dragging = false;
+                        // A press with no movement is a click on a tool block.
+                        let click = self.selection.is_none_or(|selection| selection.is_empty());
+                        if click {
+                            self.selection = None;
+                            self.handle_click(mouse.column, mouse.row);
+                        }
+                        None
+                    }
+                    _ => None,
                 }
-                None
             }
             _ => None,
         }
@@ -654,6 +694,69 @@ impl App {
         self.mark_all_dirty();
     }
 
+    /// Map a screen cell to a transcript cell, when it is over the transcript.
+    ///
+    /// Returns `(row, col)` in absolute transcript coordinates, clamped to the
+    /// content so a drag past an edge still selects to that edge.
+    fn cell_at(&self, column: u16, row: u16) -> Option<(usize, usize)> {
+        let area = self.transcript_area;
+        if area.width == 0 || area.height == 0 {
+            return None;
+        }
+        let total = self.flat.len();
+        if total == 0 {
+            return None;
+        }
+        // Track the pointer beyond either edge instead of ignoring it.
+        let line = area.y..area.y.saturating_add(area.height);
+        let offset = if row < area.y {
+            0
+        } else if row >= line.end {
+            area.height as usize - 1
+        } else {
+            (row - area.y) as usize
+        };
+        let row = (self.scroll as usize + offset).min(total - 1);
+        let col = if column < area.x {
+            0
+        } else {
+            (column - area.x) as usize
+        };
+        Some((row, col))
+    }
+
+    /// Start or extend a selection at a screen cell.
+    fn drag_to(&mut self, column: u16, row: u16) {
+        let Some((row, col)) = self.cell_at(column, row) else {
+            return;
+        };
+        match &mut self.selection {
+            Some(selection) => selection.extend(row, col),
+            None => self.selection = Some(Selection::new(row, col)),
+        }
+    }
+
+    /// Copy the selected transcript text to the clipboard.
+    ///
+    /// The sequence is queued rather than written here: the event loop owns the
+    /// terminal, and writing mid-draw would fight the renderer.
+    fn copy_selection(&mut self) -> bool {
+        let Some(selection) = self.selection else {
+            return false;
+        };
+        let text = selection::text(&self.flat, &selection);
+        if text.is_empty() {
+            return false;
+        }
+        self.clipboard = Some(selection::osc52(&text));
+        true
+    }
+
+    /// Take the queued clipboard sequence, if any.
+    pub(crate) fn take_clipboard(&mut self) -> Option<String> {
+        self.clipboard.take()
+    }
+
     /// Toggle the tool entry under the pointer, if any.
     fn handle_click(&mut self, column: u16, row: u16) {
         let area = self.transcript_area;
@@ -781,10 +884,20 @@ impl App {
         self.scroll = self.scroll.min(max_scroll);
         self.transcript_area = transcript_area;
 
-        // Render exactly the visible window from the cached lines.
+        // Render exactly the visible window from the cached lines, highlighting
+        // the selected cells.
         let start = (self.scroll as usize).min(total);
         let end = (start + viewport).min(total);
-        let visible = self.flat[start..end].to_vec();
+        let visible: Vec<Line<'static>> = match &self.selection {
+            Some(selection) if !selection.is_empty() => self.flat[start..end]
+                .iter()
+                .enumerate()
+                .map(|(offset, line)| {
+                    selection::highlight(line, start + offset, selection, SELECTION_STYLE)
+                })
+                .collect(),
+            _ => self.flat[start..end].to_vec(),
+        };
         frame.render_widget(Paragraph::new(Text::from(visible)), transcript_area);
 
         // Draw the scrollbar over the right edge when the transcript overflows.
@@ -941,6 +1054,10 @@ fn render_prompt(frame: &mut Frame, area: Rect, pending: &Pending) {
 /// Rows the status bar occupies.
 const STATUS_ROWS: u16 = 2;
 
+/// How selected transcript cells are styled. Patched onto each cell, so the
+/// text keeps its own foreground and only the background changes.
+const SELECTION_STYLE: Style = Style::new().bg(Color::Indexed(24));
+
 /// Rows the input box's top and bottom borders take.
 const BORDER_ROWS: u16 = 2;
 
@@ -980,6 +1097,7 @@ fn input_height(lines: &[String], width: u16) -> u16 {
 mod tests {
     use super::*;
     use lupo_core::{AssistantMessage, StopReason, ToolResultMessage, UserMessage};
+    use ratatui::crossterm::event::{KeyEvent, MouseEvent};
 
     fn key(key: Key) -> Input {
         Input {
@@ -1003,6 +1121,94 @@ mod tests {
 
     fn rows(lines: &[&str]) -> Vec<String> {
         lines.iter().map(|line| (*line).to_string()).collect()
+    }
+
+    /// Dragging across the transcript selects its text, and copying yields the
+    /// selected rows — the whole point of the feature.
+    #[test]
+    fn dragging_selects_transcript_text_and_copies_it() {
+        let mut app = App::new();
+        app.transcript.push(Entry::User("first line".into()));
+        app.transcript.push(Entry::Assistant("second line".into()));
+        // Lay the transcript out as the renderer would.
+        app.ensure_layout(40);
+        app.transcript_area = Rect::new(0, 0, 40, 10);
+
+        // Press on the first row, drag to the end of the last row. The entries
+        // are separated by a blank row, so the transcript is three rows.
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 0,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Drag(MouseButton::Left),
+            column: 20,
+            row: 2,
+            modifiers: KeyModifiers::NONE,
+        }));
+
+        let selection = app.selection.expect("a selection");
+        assert!(!selection.is_empty());
+        let text = selection::text(&app.flat, &selection);
+        assert!(text.contains("first line"), "{text}");
+        assert!(text.contains("second line"), "{text}");
+
+        // Ctrl+C queues the OSC 52 sequence.
+        app.handle_event(Event::Key(KeyEvent::new(
+            KeyCode::Char('c'),
+            KeyModifiers::CONTROL,
+        )));
+        let sequence = app.take_clipboard().expect("a clipboard sequence");
+        assert!(sequence.starts_with("\x1b]52;c;"), "{sequence}");
+        assert!(sequence.ends_with('\x07'), "{sequence}");
+    }
+
+    /// A press with no drag is still a click on a tool block, not a selection.
+    #[test]
+    fn a_plain_click_still_toggles_a_tool_block() {
+        let mut app = App::new();
+        app.transcript.push(Entry::Tool {
+            id: "1".into(),
+            name: "read".into(),
+            arguments: "{}".into(),
+            result: Some("ok".into()),
+            is_error: false,
+            expanded: false,
+        });
+        app.ensure_layout(40);
+        app.transcript_area = Rect::new(0, 0, 40, 10);
+
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 2,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+        app.handle_event(Event::Mouse(MouseEvent {
+            kind: MouseEventKind::Up(MouseButton::Left),
+            column: 2,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        }));
+
+        assert!(app.selection.is_none(), "a click is not a selection");
+        match &app.transcript[0] {
+            Entry::Tool { expanded, .. } => assert!(*expanded),
+            other => panic!("expected a tool entry, got {other:?}"),
+        }
+    }
+
+    /// Copying with nothing selected must not emit a clipboard sequence.
+    #[test]
+    fn copying_without_a_selection_does_nothing() {
+        let mut app = App::new();
+        app.transcript.push(Entry::User("hi".into()));
+        app.ensure_layout(40);
+
+        assert!(!app.copy_selection());
+        assert!(app.take_clipboard().is_none());
     }
 
     /// The box starts at one row of text and grows with it, borders included.
